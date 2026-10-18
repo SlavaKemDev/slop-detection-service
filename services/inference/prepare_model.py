@@ -1,0 +1,62 @@
+"""Install the frozen model from local release files; never download or train."""
+
+import argparse
+import hashlib
+import json
+import shutil
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+MODEL_FILES = {"aic/__init__.py", "aic/model.py", "aic/roi.py"}
+
+
+def sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def prepare(source: Path, checkpoint_a: Path, checkpoint_b: Path, root: Path = ROOT):
+    manifest = json.loads((root / "models/manifest.json").read_text())
+    checkpoints = ((checkpoint_a, manifest["checkpoints"]["A"]),
+                   (checkpoint_b, manifest["checkpoints"]["B"]))
+    for path, expected in ((source, manifest["source_zip"]), *checkpoints):
+        if path.stat().st_size != expected["bytes"] or sha256(path) != expected["sha256"]:
+            raise ValueError(f"Файл не соответствует замороженному релизу: {path}")
+    expected_files = {entry["path"]: entry["sha256"] for entry in manifest["files"]}
+    with zipfile.ZipFile(source) as archive:
+        files = {name: archive.read(name) for name in MODEL_FILES}
+    for name, data in files.items():
+        if hashlib.sha256(data).hexdigest() != expected_files[name]:
+            raise ValueError(f"Неверная контрольная сумма исходника: {name}")
+    targets = {root / "model_code" / name: data for name, data in files.items()}
+    for path, data in targets.items():
+        if path.exists() and path.read_bytes() != data:
+            raise FileExistsError(f"Не перезаписываю изменённый исходник: {path}")
+    for checkpoint, expected in checkpoints:
+        target = root / "models" / expected["name"]
+        if target.exists() and sha256(target) != expected["sha256"]:
+            raise FileExistsError(f"Не перезаписываю другие веса: {target}")
+    for path, data in targets.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    for checkpoint, expected in checkpoints:
+        target = root / "models" / expected["name"]
+        if target.exists():
+            continue
+        partial = target.with_suffix(".partial")
+        with checkpoint.open("rb") as stream, partial.open("xb") as output:
+            shutil.copyfileobj(stream, output)
+        if sha256(partial) != expected["sha256"]:
+            raise ValueError(f"Ошибка копирования; сохранён файл {partial}")
+        partial.replace(target)
+    print(f"Готово: {manifest['selected_run']} → {root / 'models'} (A.pth + B.pth)")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path, help="source.zip выбранного модельного релиза")
+    parser.add_argument("checkpoint_a", type=Path, help="A.pth из soup_sel")
+    parser.add_argument("checkpoint_b", type=Path, help="B.pth из soup_sel")
+    args = parser.parse_args()
+    prepare(args.source, args.checkpoint_a, args.checkpoint_b)

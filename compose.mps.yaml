@@ -1,0 +1,7 @@
+services:
+  api:
+    environment:
+      INFERENCE_URL: http://host.docker.internal:8001
+    depends_on: !reset {}
+  inference:
+    profiles: [container-inference]

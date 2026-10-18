@@ -1,0 +1,66 @@
+name: sloptrace
+services:
+  web:
+    build:
+      context: .
+      dockerfile: services/web/Dockerfile
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    environment:
+      INFERENCE_URL: http://inference:8001
+    depends_on:
+      inference:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+
+  inference:
+    build:
+      context: .
+      dockerfile: services/inference/Dockerfile
+    environment:
+      DEVICE: cpu
+      MODEL_PATH: /app/services/inference/models/A.pth
+    volumes:
+      - type: bind
+        source: ./services/inference/models/A.pth
+        target: /app/services/inference/models/A.pth
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./services/inference/models/B.pth
+        target: /app/services/inference/models/B.pth
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 120s
+      retries: 12
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped

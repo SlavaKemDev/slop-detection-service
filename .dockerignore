@@ -1,0 +1,12 @@
+*
+!services/
+!services/**
+services/**/__pycache__/
+services/**/*.pyc
+services/**/.venv/
+services/**/*.pth
+services/**/*.pt
+services/**/*.partial
+services/**/*.zip
+services/**/artifacts/
+services/**/tests/
