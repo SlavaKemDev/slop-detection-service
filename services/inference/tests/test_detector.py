@@ -10,7 +10,8 @@ import pytest
 import torch
 from PIL import Image
 
-from services.inference.detector import Detector
+from services.inference.detector import Detector, Prediction
+from services.inference.edit_source import CLASSES
 
 
 class TinyModel(torch.nn.Module):
@@ -30,7 +31,7 @@ class TinyModel(torch.nn.Module):
 
 @pytest.fixture
 def release(tmp_path):
-    policy = dict(select="mass", fuse="replace", mask_t=0.65, mask_t_out=0.55, cls_t=0.0)
+    policy = dict(select="mass", fuse="replace", mask_t=0.60, mask_t_out=0.55, cls_t=0.0)
     common = dict(encoder="tu-maxvit_tiny_tf_512.in1k", architecture="combined", decoder="unet",
                   decoder_channels=[128, 64, 32, 16, 8], forensic_size=None,
                   no_forensic_stem=False, forensic_activation="abs", no_decoder_attention=True,
@@ -49,21 +50,35 @@ def release(tmp_path):
             torch.save(payload, path)
             checkpoints[name] = dict(name=path.name, bytes=path.stat().st_size,
                                      sha256=hashlib.sha256(path.read_bytes()).hexdigest(), weight_source="ema")
-        manifest = dict(selected_run="roi_soup_sel_nogate", policy=policy, checkpoints=checkpoints)
+        manifest = dict(selected_run="roi_soup_big_nogate", policy=policy, checkpoints=checkpoints)
         (tmp_path / "manifest.json").write_text(json.dumps(manifest))
         return tmp_path / "A.pth"
 
     return payloads, policy, save
 
 
-def make_detector(monkeypatch, checkpoint, model_a=None, model_b=None):
+@pytest.fixture
+def classifier_release(tmp_path):
+    directory = tmp_path / "edit_source"
+    directory.mkdir()
+    checkpoint = directory / "best.pth"
+    checkpoint.write_bytes(b"verified classifier fixture")
+    manifest = dict(segmenter_release="roi_soup_big_nogate", selected_run="edit_source_roi_best",
+                    checkpoint=dict(name="best.pth", bytes=checkpoint.stat().st_size,
+                                    sha256=hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
+                                    weight_source="model"))
+    (directory / "manifest.json").write_text(json.dumps(manifest))
+    return checkpoint, manifest
+
+
+def make_detector(monkeypatch, checkpoint, model_a=None, model_b=None, classifier_checkpoint=None):
     import aic.model
 
     model_a = TinyModel(448) if model_a is None else model_a
     model_b = TinyModel(384) if model_b is None else model_b
     build = Mock(side_effect=[model_a, model_b])
     monkeypatch.setattr(aic.model, "build_model", build)
-    detector = Detector(checkpoint, "cpu")
+    detector = Detector(checkpoint, "cpu", classifier_checkpoint=classifier_checkpoint)
     assert build.call_count == 2
     assert all(call.kwargs["encoder_weights"] is None for call in build.call_args_list)
     assert model_a.anchor.item() == 2.0 and model_b.anchor.item() == 3.0
@@ -85,13 +100,14 @@ def test_raw_rgb_bicubic_preprocessing_and_resize_before_threshold(monkeypatch, 
     np.testing.assert_array_equal(result.mask, expected_mask.astype(np.uint8) * 255)
     assert result.mask.dtype == np.uint8 and result.mask.shape == (11, 17)
     assert result.inference_ms >= 0 and model_b.calls == 0
+    assert result.roi is None
 
 
 def test_mass_selected_native_crop_replaces_a_with_distinct_threshold(monkeypatch, release):
     _, _, save = release
     probability_a = torch.full((448, 448), 0.58)
     probability_a[224:, 224:] = 0.95
-    probability_b = torch.full((384, 384), 0.6)
+    probability_b = torch.full((384, 384), 0.59)
     probability_b[192:] = 0.7
     detector, _, model_b = make_detector(monkeypatch, save(), TinyModel(448, probability_a),
                                           TinyModel(384, probability_b))
@@ -103,7 +119,139 @@ def test_mass_selected_native_crop_replaces_a_with_distinct_threshold(monkeypatc
     expected = np.full((768, 768), 255, dtype=np.uint8)
     expected[384:576, 384:] = 0
     np.testing.assert_array_equal(result.mask, expected)
+    assert result.roi == (384, 384, 384, 384)
     assert model_b.calls == 1  # Low class scores do not gate either prediction.
+
+
+def test_prediction_roi_defaults_to_none_for_existing_callers():
+    mask = np.zeros((2, 3), dtype=np.uint8)
+    result = Prediction(mask, 1.0)
+    assert result.roi is None and result.mask is mask and result.edit_source is None
+
+
+@pytest.mark.parametrize("shape", [(768, 768), (11, 17)])
+def test_classifier_reuses_b_features_raw_roi_and_final_mask_without_changing_segmentation(
+        monkeypatch, release, classifier_release, shape):
+    import services.inference.edit_source
+
+    class TinyFeatureSegmenter(torch.nn.Module):
+        def __init__(self, model):
+            super().__init__()
+            self.model = model
+            self.feature_maps = None
+
+        def forward(self, tensor):
+            self.feature_maps = [tensor.detach().clone()]
+            return self.model(tensor)
+
+    _, _, save = release
+    checkpoint = save()
+    classifier_checkpoint, manifest = classifier_release
+    label = (dict(class_id=2, label="flux1filldev", confidence=0.83, empty_view=False)
+             if min(shape) >= 384 else
+             dict(class_id=3, label="non-ai", confidence=None, empty_view=True))
+    classifier = Mock(classes=CLASSES)
+    classifier.predict.return_value = label
+    constructor = Mock(return_value=classifier)
+    wrapper = Mock(side_effect=TinyFeatureSegmenter)
+    monkeypatch.setattr(services.inference.edit_source, "EditSourceClassifier", constructor)
+    monkeypatch.setattr(services.inference.edit_source, "FeatureSegmenter", wrapper, raising=False)
+
+    def models():
+        probability_a = torch.full((448, 448), 0.58)
+        probability_a[224:, 224:] = 0.95
+        probability_b = torch.full((384, 384), 0.59)
+        probability_b[192:] = 0.7
+        return TinyModel(448, probability_a), TinyModel(384, probability_b)
+
+    baseline, _, _ = make_detector(monkeypatch, checkpoint, *models())
+    attributed, model_a, model_b = make_detector(monkeypatch, checkpoint, *models(),
+                                                classifier_checkpoint=classifier_checkpoint)
+    rgb = np.random.default_rng(20).integers(0, 256, (*shape, 3), dtype=np.uint8)
+    image = Image.fromarray(rgb)
+    expected = baseline.predict(image)
+    result = attributed.predict(image)
+    constructor.assert_called_once_with(classifier_checkpoint, "cpu", attributed.checkpoint_sha256["B"])
+    wrapper.assert_called_once_with(model_b)
+    assert attributed.model_a is model_a
+    assert attributed.edit_source_model_name == manifest["selected_run"]
+    assert attributed.edit_source_checkpoint_sha256 == manifest["checkpoint"]["sha256"]
+    assert attributed.edit_source_classes == list(CLASSES)
+    classifier.predict.assert_called_once()
+    received_features, received_mask, received_rgb = classifier.predict.call_args.args
+    assert received_mask.dtype == torch.float32 and received_mask.device.type == "cpu"
+    assert expected.roi == result.roi
+    assert model_a.calls == 1
+    if expected.roi is None:
+        assert received_features is None and received_rgb is None and model_b.calls == 0
+        torch.testing.assert_close(received_mask, torch.zeros(1, 1, 1, 1))
+        assert np.any(expected.mask)
+    else:
+        x, y, width, height = expected.roi
+        assert received_features is attributed.model_b.feature_maps and model_b.calls == 1
+        assert received_rgb.dtype == np.uint8 and received_rgb.shape == (384, 384, 3)
+        np.testing.assert_array_equal(received_rgb, rgb[y:y + height, x:x + width])
+        torch.testing.assert_close(received_features[0], model_b.input)
+        np.testing.assert_allclose(received_features[0][0].permute(1, 2, 0).numpy(),
+                                   rgb[y:y + height, x:x + width].astype(np.float32) / 255,
+                                   atol=1e-7)
+        torch.testing.assert_close(received_mask, torch.from_numpy(
+            (expected.mask[y:y + height, x:x + width] > 0).astype(np.float32))[None, None])
+        assert received_mask.shape == (1, 1, 384, 384)
+        assert received_mask.sum() == 192 * 384
+    np.testing.assert_array_equal(result.mask, expected.mask)
+    assert result.edit_source is label and expected.edit_source is None
+
+
+@pytest.mark.parametrize("change", ["size", "digest", "same_size_tampering", "name", "weight_source"])
+def test_classifier_integrity_is_verified_before_any_segmentation_pickle(
+        monkeypatch, release, classifier_release, change):
+    import services.inference.edit_source
+
+    _, _, save = release
+    checkpoint = save()
+    classifier_checkpoint, manifest = classifier_release
+    if change == "size":
+        manifest["checkpoint"]["bytes"] += 1
+    elif change == "digest":
+        manifest["checkpoint"]["sha256"] = "0" * 64
+    elif change == "same_size_tampering":
+        payload = bytearray(classifier_checkpoint.read_bytes())
+        payload[0] ^= 1
+        classifier_checkpoint.write_bytes(payload)
+    elif change == "name":
+        manifest["checkpoint"]["name"] = "last.pth"
+    else:
+        manifest["checkpoint"]["weight_source"] = "ema"
+    (classifier_checkpoint.parent / "manifest.json").write_text(json.dumps(manifest))
+    load = Mock(side_effect=AssertionError("Unverified classifier allowed segmentation pickle loading"))
+    constructor = Mock(side_effect=AssertionError("Unverified classifier reached its loader"))
+    monkeypatch.setattr(torch, "load", load)
+    monkeypatch.setattr(services.inference.edit_source, "EditSourceClassifier", constructor)
+    with pytest.raises(ValueError, match="trusted release manifest"):
+        Detector(checkpoint, "cpu", classifier_checkpoint=classifier_checkpoint)
+    load.assert_not_called()
+    constructor.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["missing", "different_segmenter"])
+def test_missing_or_mismatched_classifier_release_fails_before_loading(
+        monkeypatch, release, classifier_release, change):
+    _, _, save = release
+    checkpoint = save()
+    classifier_checkpoint, manifest = classifier_release
+    if change == "missing":
+        classifier_checkpoint.unlink()
+        expected = FileNotFoundError
+    else:
+        manifest["segmenter_release"] = "roi_soup_sel_nogate"
+        (classifier_checkpoint.parent / "manifest.json").write_text(json.dumps(manifest))
+        expected = ValueError
+    load = Mock(side_effect=AssertionError("Incomplete release reached torch.load"))
+    monkeypatch.setattr(torch, "load", load)
+    with pytest.raises(expected):
+        Detector(checkpoint, "cpu", classifier_checkpoint=classifier_checkpoint)
+    load.assert_not_called()
 
 
 @pytest.mark.parametrize("size", [(1, 2), (383, 512), (512, 7)])
@@ -113,6 +261,7 @@ def test_images_too_small_for_native_crop_use_a_only(monkeypatch, release, size)
     result = detector.predict(Image.new("RGB", size))
     assert result.mask.shape == (size[1], size[0]) and np.all(result.mask == 255)
     assert model_a.calls == 1 and model_b.calls == 0
+    assert result.roi is None
 
 
 @pytest.mark.parametrize("name", ["A", "B"])
@@ -171,149 +320,3 @@ def test_nonfinite_prediction_fails(monkeypatch, release, name):
     detector, _, _ = make_detector(monkeypatch, save(), models["A"], models["B"])
     with pytest.raises(RuntimeError, match="non-finite"):
         detector.predict(Image.new("RGB", (768, 768)))
-
-
-class TileModel(TinyModel):
-    def __init__(self, probabilities, cls_probability=0.01, cls_probabilities=None):
-        super().__init__(384, cls_probability=cls_probability)
-        self.probabilities = iter(probabilities)
-        self.cls_probabilities = None if cls_probabilities is None else iter(cls_probabilities)
-        self.inputs = []
-
-    def forward(self, tensor):
-        self.probability.copy_(torch.as_tensor(next(self.probabilities)))
-        if self.cls_probabilities is not None:
-            self.cls_probability = next(self.cls_probabilities)
-        self.inputs.append(tensor.detach().clone())
-        return super().forward(tensor)
-
-
-def test_advanced_covers_odd_edges_with_native_rgb_tiles(monkeypatch, release):
-    _, _, save = release
-    model_b = TileModel([0.8] * 6)
-    detector, model_a, _ = make_detector(monkeypatch, save(),
-                                         model_a=TinyModel(448, torch.zeros((448, 448))), model_b=model_b)
-    rgb = np.random.default_rng(8).integers(0, 256, (389, 577, 3), dtype=np.uint8)
-    progress = []
-    result = detector.predict(Image.fromarray(rgb), mode="advanced",
-                              progress=lambda done, total: progress.append((done, total)))
-
-    assert result.mask.shape == (389, 577) and result.mask.dtype == np.uint8
-    assert np.all(result.mask == 255), "The final row and column must be covered too"
-    assert model_a.calls == 1 and model_b.calls == 6  # The selected ROI is already the first grid tile.
-    assert progress == [(done, 6) for done in range(7)]
-    expected_tiles = [rgb[y:y + 384, x:x + 384] for y in (0, 5) for x in (0, 192, 193)]
-    for tensor, expected in zip(model_b.inputs, expected_tiles, strict=True):
-        np.testing.assert_allclose(tensor[0].permute(1, 2, 0).numpy(),
-                                   expected.astype(np.float32) / 255, atol=1e-7)
-
-
-def test_advanced_averages_probabilities_before_thresholding(monkeypatch, release):
-    _, _, save = release
-    detector, model_a, model_b = make_detector(monkeypatch, save(),
-                                               model_a=TinyModel(448, torch.zeros((448, 448))),
-                                               model_b=TileModel([0.9, 0.5]))
-    result = detector.predict(Image.new("RGB", (576, 384)), mode="advanced")
-
-    assert np.all(result.mask[:, :192] == 255)
-    assert np.all(result.mask[:, 384:] == 0)
-    assert np.all(result.mask[:, 288] == 255)  # Probability average is about 0.7; binary voting is about 0.5.
-    assert np.all(result.mask[:, 383] == 0)  # The right crop's center outweighs the left crop's edge.
-    assert model_a.calls == 1 and model_b.calls == 2
-
-
-@pytest.mark.parametrize("neighbor_continues", [False, True])
-def test_advanced_blends_selected_roi_edges_and_neighbor_continuation(monkeypatch, release,
-                                                                    neighbor_continues):
-    _, _, save = release
-    probability_a = torch.zeros((448, 448))
-    probability_a[:, 75:373] = 0.95  # A selects native x=96, between the two regular grid tiles.
-    model_b = TileModel([0.9, 0.9, 0.9 if neighbor_continues else 0.5, 0.5])
-    detector, model_a, _ = make_detector(monkeypatch, save(),
-                                         model_a=TinyModel(448, probability_a), model_b=model_b)
-    rgb = np.random.default_rng(10).integers(0, 256, (384, 576, 3), dtype=np.uint8)
-    image = Image.fromarray(rgb)
-
-    normal = detector.predict(image, mode="normal")
-    assert np.all(normal.mask[:, 96:480] == 255)
-    assert np.all(normal.mask[:, :64] == 0)
-    progress = []
-    advanced = detector.predict(image, mode="advanced",
-                                progress=lambda done, total: progress.append((done, total)))
-
-    assert np.all(advanced.mask[:, 288] == 255)
-    assert np.all(advanced.mask[:, 479:] == 0), "A crop-edge response must not force a rectangular border"
-    expected_left = 255 if neighbor_continues else 0
-    assert np.all(advanced.mask[:, 96] == expected_left)
-    assert np.all(advanced.mask[:, :64] == expected_left), "Continuation needs support from a neighboring crop"
-    assert model_a.calls == 2 and model_b.calls == 4
-    assert progress == [(done, 3) for done in range(4)]
-    for tensor, x in zip(model_b.inputs, (96, 96, 0, 192), strict=True):
-        np.testing.assert_allclose(tensor[0].permute(1, 2, 0).numpy(),
-                                   rgb[:, x:x + 384].astype(np.float32) / 255, atol=1e-7)
-
-
-@pytest.mark.parametrize("size", [(1, 2), (383, 512), (512, 7)])
-def test_advanced_reflect_pads_small_images_and_restores_size(monkeypatch, release, size):
-    _, _, save = release
-    model_b = TileModel([0.8] * 2)
-    detector, model_a, _ = make_detector(monkeypatch, save(),
-                                         model_a=TinyModel(448, torch.zeros((448, 448))), model_b=model_b)
-    rgb = np.random.default_rng(9).integers(0, 256, (size[1], size[0], 3), dtype=np.uint8)
-    result = detector.predict(Image.fromarray(rgb), mode="advanced")
-
-    assert result.mask.shape == (size[1], size[0]) and np.all(result.mask == 255)
-    assert model_a.calls == 0
-    padded = np.pad(rgb, ((0, max(0, 384 - size[1])), (0, max(0, 384 - size[0])), (0, 0)),
-                    mode="reflect")
-    np.testing.assert_allclose(model_b.inputs[0][0].permute(1, 2, 0).numpy(),
-                               padded[:384, :384].astype(np.float32) / 255, atol=1e-7)
-
-
-@pytest.mark.parametrize("cancel_after", [0, 1, 2])
-def test_advanced_cancellation_never_returns_partial_mask(monkeypatch, release, cancel_after):
-    _, _, save = release
-    detector, model_a, model_b = make_detector(monkeypatch, save())
-    progress = []
-    with pytest.raises(InterruptedError):
-        detector.predict(Image.new("RGB", (576, 384)), mode="advanced",
-                         progress=lambda done, total: progress.append((done, total)),
-                         cancelled=lambda: bool(progress) and progress[-1][0] >= cancel_after)
-
-    assert model_a.calls == 1 and model_b.calls == max(1, cancel_after)
-    assert progress == [(done, 2) for done in range(cancel_after + 1)]
-
-
-def test_advanced_cancellation_before_roi_preparation_skips_models(monkeypatch, release):
-    _, _, save = release
-    detector, model_a, model_b = make_detector(monkeypatch, save())
-    progress = Mock()
-    with pytest.raises(InterruptedError):
-        detector.predict(Image.new("RGB", (576, 384)), mode="advanced",
-                         progress=progress, cancelled=lambda: True)
-    assert model_a.calls == 0 and model_b.calls == 0
-    progress.assert_not_called()
-
-
-@pytest.mark.parametrize("field", ["probability", "cls_probability"])
-def test_advanced_rejects_nonfinite_tile_predictions(monkeypatch, release, field):
-    _, _, save = release
-    model_b = TileModel([0.8, float("nan")])
-    if field == "cls_probability":
-        model_b = TileModel([0.8] * 2, cls_probabilities=[0.01, float("nan")])
-    detector, model_a, _ = make_detector(monkeypatch, save(), model_b=model_b)
-    progress = []
-    with pytest.raises(RuntimeError, match="non-finite"):
-        detector.predict(Image.new("RGB", (576, 384)), mode="advanced",
-                         progress=lambda done, total: progress.append((done, total)))
-
-    assert model_a.calls == 1 and model_b.calls == 2
-    assert progress == [(0, 2), (1, 2)]
-
-
-def test_unknown_inference_mode_fails_without_model_calls(monkeypatch, release):
-    _, _, save = release
-    detector, model_a, model_b = make_detector(monkeypatch, save())
-    with pytest.raises(ValueError):
-        detector.predict(Image.new("RGB", (384, 384)), mode="turbo")
-    assert model_a.calls == 0 and model_b.calls == 0

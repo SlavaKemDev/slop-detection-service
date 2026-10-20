@@ -1,23 +1,18 @@
 """Internal model service: one loaded A/B pipeline, one prediction at a time."""
 
-import asyncio
 import base64
 import io
-import json
 import logging
 import os
 import threading
 import warnings
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
 from PIL import Image, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
-from starlette.background import BackgroundTask
 
 from services.common.http import UploadLimit, read_upload
 
@@ -59,12 +54,17 @@ def acquire_model(lock):
 def prediction_result(image, prediction, detector) -> dict:
     mask = prediction.mask
     selected = mask != 0
+    area_fraction = float(selected.mean())
+    manipulated = area_fraction > 0.10 or (
+        area_fraction >= 0.01 and (prediction.edit_source or {}).get("label") != "non-ai")
     overlay = np.array(image)
     overlay[selected] = np.round(overlay[selected] * 0.5 + np.array([59, 130, 246]) * 0.5).astype(np.uint8)
     return dict(
-        manipulated=bool(selected.any()), area_fraction=float(selected.mean()),
+        manipulated=manipulated, area_fraction=area_fraction,
         width=image.width, height=image.height, inference_ms=round(prediction.inference_ms, 1),
-        device=detector.device, model=detector.model_name,
+        device=detector.device, model=detector.model_name, edit_source=prediction.edit_source,
+        roi=(dict(zip(("x", "y", "width", "height"), prediction.roi))
+             if prediction.roi is not None else None),
         mask_base64=png_base64(Image.fromarray(mask)),
         overlay_base64=png_base64(Image.fromarray(overlay)),
         original_base64=(png_base64(Image.fromarray(np.asarray(image)))
@@ -81,65 +81,20 @@ def analyze_image(data: bytes, detector, lock) -> dict:
         lock.release()
 
 
-def advanced_response(image, detector, lock):
-    loop, messages = asyncio.get_running_loop(), asyncio.Queue()
-    cancelled = threading.Event()
-
-    def emit(message):
-        try:
-            loop.call_soon_threadsafe(messages.put_nowait, message)
-        except RuntimeError:
-            # The server may shut down while the current tile finishes.
-            cancelled.set()
-
-    def progress(completed, total):
-        if not cancelled.is_set():
-            emit(dict(type="progress", completed=completed, total=total,
-                      percent=completed * 100 // total))
-
-    def run():
-        try:
-            prediction = detector.predict(image, mode="advanced", progress=progress,
-                                          cancelled=cancelled.is_set)
-            if not cancelled.is_set():
-                result = prediction_result(image, prediction, detector)
-                emit(dict(type="result", result=dict(result, mode="advanced")))
-        except Exception:
-            if not cancelled.is_set():
-                log.exception("Advanced inference failed")
-                emit(dict(type="error", detail="Не удалось выполнить проверку. Попробуйте ещё раз."))
-        finally:
-            lock.release()
-            emit(None)
-
-    async def content():
-        try:
-            while (message := await messages.get()) is not None:
-                yield json.dumps(message, ensure_ascii=False) + "\n"
-        finally:
-            cancelled.set()
-
-    thread = threading.Thread(target=run, name="advanced-inference", daemon=True)
-    try:
-        thread.start()
-    except BaseException:
-        lock.release()
-        raise
-    return StreamingResponse(content(), media_type="application/x-ndjson",
-                             background=BackgroundTask(cancelled.set))
-
-
 @asynccontextmanager
 async def lifespan(app):
     from .detector import Detector
 
-    app.state.detector = Detector(Path(os.environ.get("MODEL_PATH", Path(__file__).resolve().parent / "models/A.pth")),
-                                  os.environ.get("DEVICE", "auto"))
+    models = Path(__file__).resolve().parent / "models"
+    app.state.detector = Detector(Path(os.environ.get("MODEL_PATH", models / "A.pth")),
+                                  os.environ.get("DEVICE", "auto"),
+                                  classifier_checkpoint=Path(os.environ.get(
+                                      "EDIT_SOURCE_MODEL_PATH", models / "edit_source/best.pth")))
     app.state.lock = threading.Lock()
     yield
 
 
-app = FastAPI(title="SlopTrace · Inference", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="NonSlop - Inference", version="0.1.0", lifespan=lifespan)
 app.add_middleware(UploadLimit)
 
 
@@ -147,22 +102,16 @@ app.add_middleware(UploadLimit)
 async def health():
     detector = app.state.detector
     return dict(status="ok", device=detector.device, model=detector.model_name,
-                precision=detector.precision, checkpoint_sha256=detector.checkpoint_sha256)
+                precision=detector.precision, checkpoint_sha256=detector.checkpoint_sha256,
+                edit_source_model=detector.edit_source_model_name,
+                edit_source_checkpoint_sha256=detector.edit_source_checkpoint_sha256,
+                edit_source_classes=detector.edit_source_classes)
 
 
 @app.post("/analyze")
-async def analyze(file: UploadFile, mode: Literal["normal", "advanced"] = "normal"):
+async def analyze(file: UploadFile):
     data = await read_upload(file)
     try:
-        if mode == "advanced":
-            lock = app.state.lock
-            acquire_model(lock)
-            try:
-                image = await run_in_threadpool(decode_image, data)
-            except BaseException:
-                lock.release()
-                raise
-            return advanced_response(image, app.state.detector, lock)
         return await run_in_threadpool(analyze_image, data, app.state.detector, app.state.lock)
     except HTTPException:
         raise

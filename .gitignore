@@ -217,4 +217,6 @@ services/inference/model_code/
 services/inference/models/*.pth
 services/inference/models/*.pt
 services/inference/models/*.partial
+services/inference/models/**/*.pth
+services/inference/models/**/*.partial
 services/inference/artifacts/

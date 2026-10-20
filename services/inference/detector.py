@@ -1,4 +1,4 @@
-"""Frozen soup_sel weights: competition ROI inference or overlapping native tiles."""
+"""Frozen soup_big A/B segmentation and masked ROI edit-source classification."""
 
 import hashlib
 import json
@@ -16,10 +16,12 @@ from PIL import Image
 class Prediction:
     mask: np.ndarray
     inference_ms: float
+    roi: tuple[int, int, int, int] | None = None
+    edit_source: dict | None = None
 
 
 class Detector:
-    def __init__(self, checkpoint: Path, device: str = "auto"):
+    def __init__(self, checkpoint: Path, device: str = "auto", classifier_checkpoint: Path | None = None):
         if device not in {"auto", "cpu", "cuda", "mps"}:
             raise ValueError("DEVICE must be auto, cpu, cuda or mps")
         available = {"cpu": True, "cuda": torch.cuda.is_available(),
@@ -32,29 +34,48 @@ class Detector:
         manifest = json.loads((checkpoint.parent / "manifest.json").read_text(encoding="utf-8"))
         self.model_name = manifest["selected_run"]
         self.policy = manifest["policy"]
-        if (self.model_name != "roi_soup_sel_nogate" or self.policy != dict(
-                select="mass", fuse="replace", mask_t=0.65, mask_t_out=0.55, cls_t=0.0)):
+        if (self.model_name != "roi_soup_big_nogate" or self.policy != dict(
+                select="mass", fuse="replace", mask_t=0.60, mask_t_out=0.55, cls_t=0.0)):
             raise ValueError("Unsupported model release or ROI policy")
 
         self.checkpoint_sha256 = {}
+        self.edit_source_checkpoint_sha256 = None
+        self.edit_source_model_name = None
+        self.edit_source_classes = []
         paths = {"A": checkpoint, "B": checkpoint.parent / "B.pth"}
-        # Verify both artifacts before either is allowed to reach pickle loading.
+        expected_checkpoints = manifest["checkpoints"].copy()
+        if classifier_checkpoint is not None:
+            classifier_checkpoint = Path(classifier_checkpoint)
+            classifier = json.loads((classifier_checkpoint.parent / "manifest.json").read_text(encoding="utf-8"))
+            if classifier["segmenter_release"] != self.model_name:
+                raise ValueError("Edit-source checkpoint was trained with a different segmenter")
+            self.edit_source_model_name = classifier["selected_run"]
+            paths["edit_source"] = classifier_checkpoint
+            expected_checkpoints["edit_source"] = classifier["checkpoint"]
+        # Verify every artifact before any is allowed to reach pickle loading.
         for name, path in paths.items():
-            expected = manifest["checkpoints"][name]
+            expected = expected_checkpoints[name]
+            filename = "best.pth" if name == "edit_source" else f"{name}.pth"
             with path.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            if (expected["name"] != f"{name}.pth" or path.name != expected["name"]
+            if (expected["name"] != filename or path.name != expected["name"]
                     or path.stat().st_size != expected["bytes"] or digest != expected["sha256"]
-                    or expected.get("weight_source") != "ema"):
+                    or expected.get("weight_source") != ("model" if name == "edit_source" else "ema")):
                 raise ValueError(f"Checkpoint {name} does not match the trusted release manifest")
-            self.checkpoint_sha256[name] = digest
+            if name == "edit_source":
+                self.edit_source_checkpoint_sha256 = digest
+            else:
+                self.checkpoint_sha256[name] = digest
 
         from aic.model import build_model
         from aic.roi import GraphedSegmenter
 
-        models = []
-        for name, size in (("A", 448), ("B", 384)):
-            saved_checkpoint = torch.load(paths[name], map_location="cpu", mmap=True, weights_only=False)
+        models = {}
+        for name, path in paths.items():
+            if name == "edit_source":
+                continue
+            size = 448 if name == "A" else 384
+            saved_checkpoint = torch.load(path, map_location="cpu", mmap=True, weights_only=True)
             saved = saved_checkpoint["args"]
             architecture = dict(encoder="tu-maxvit_tiny_tf_512.in1k", decoder="unet", size=size,
                                 img_size=size, architecture="combined", input_unshuffle=1,
@@ -75,29 +96,58 @@ class Detector:
                 input_unshuffle=1)
             model.load_state_dict(saved_checkpoint["ema"], strict=True)
             model = model.to(self.device).eval()
-            if self.device == "cuda":
+            if name == "B" and classifier_checkpoint is not None:
+                from .edit_source import FeatureSegmenter
+
+                model = FeatureSegmenter(model).eval()
+                if self.device == "cuda":
+                    # Match the feature cache: FP32 weights with FP16 autocast, without half().
+                    model = model.to(memory_format=torch.channels_last)
+            elif self.device == "cuda":
                 model = GraphedSegmenter(model.to(memory_format=torch.channels_last), size)
-            models.append(model)
-        self.model_a, self.model_b = models
+            models[name] = model
+        self.model_a, self.model_b = models["A"], models["B"]
+        self.edit_source_classifier = None
+        if classifier_checkpoint is not None:
+            from .edit_source import EditSourceClassifier
+
+            self.edit_source_classifier = EditSourceClassifier(
+                classifier_checkpoint, self.device, self.checkpoint_sha256["B"])
+            self.edit_source_classes = list(self.edit_source_classifier.classes)
         self.precision = "float16" if self.device == "cuda" else "float32"
 
     @torch.inference_mode()
-    def predict(self, image: Image.Image, mode: str = "normal", progress=None, cancelled=None) -> Prediction:
-        if mode not in {"normal", "advanced"}:
-            raise ValueError("Mode must be normal or advanced")
-        started = perf_counter()
-        rgb = np.asarray(image.convert("RGB"))
-        if mode == "advanced":
-            selected = self._predict_advanced(rgb, progress, cancelled)
-        else:
-            selected = self._predict_normal(rgb)
-        return Prediction(selected.astype(np.uint8) * 255, (perf_counter() - started) * 1000)
-
-    def _predict_normal(self, rgb: np.ndarray) -> np.ndarray:
+    def predict(self, image: Image.Image) -> Prediction:
         from aic.roi import mask_from
 
-        roi, covered = self._roi_probability(rgb)
-        return mask_from(roi, covered, self.policy["mask_t"], self.policy["mask_t_out"])
+        started = perf_counter()
+        rgb = np.asarray(image.convert("RGB"))
+        probability, covered = self._roi_probability(rgb)
+        selected = mask_from(probability, covered, self.policy["mask_t"], self.policy["mask_t_out"])
+        roi = self._roi_box(covered)
+        edit_source = None
+        if self.edit_source_classifier is not None:
+            feature_maps = None
+            rgb_roi = None
+            occupancy = torch.zeros((1, 1, 1, 1), device=self.device)
+            if roi is not None:
+                x, y, width, height = roi
+                occupancy = torch.from_numpy(np.ascontiguousarray(
+                    selected[y:y + height, x:x + width][None, None])).to(self.device, dtype=torch.float32)
+                feature_maps = self.model_b.feature_maps
+                rgb_roi = rgb[y:y + height, x:x + width]
+            edit_source = self.edit_source_classifier.predict(feature_maps, occupancy, rgb_roi)
+        return Prediction(selected.astype(np.uint8) * 255, (perf_counter() - started) * 1000, roi,
+                          edit_source)
+
+    @staticmethod
+    def _roi_box(covered: np.ndarray) -> tuple[int, int, int, int] | None:
+        rows = np.flatnonzero(covered.any(axis=1))
+        if not rows.size:
+            return None
+        columns = np.flatnonzero(covered.any(axis=0))
+        return (int(columns[0]), int(rows[0]), int(columns[-1] - columns[0] + 1),
+                int(rows[-1] - rows[0] + 1))
 
     def _roi_probability(self, rgb: np.ndarray):
         from aic.roi import _run, roi_predict
@@ -116,59 +166,3 @@ class Detector:
                 or not np.isfinite([cls_a, *cls_b]).all()):
             raise RuntimeError("Model returned a non-finite prediction")
         return roi, covered
-
-    def _predict_advanced(self, rgb: np.ndarray, progress, cancelled) -> np.ndarray:
-        from aic.roi import _run
-
-        height, width = rgb.shape[:2]
-        size, stride = 384, 192
-        padded = cv2.copyMakeBorder(rgb, 0, max(0, size - height), 0, max(0, size - width),
-                                    borderType=cv2.BORDER_REFLECT_101)
-
-        def positions(length):
-            stops = list(range(0, length - size + 1, stride))
-            if stops[-1] != length - size:
-                stops.append(length - size)
-            return stops
-
-        ys, xs = positions(padded.shape[0]), positions(padded.shape[1])
-        tiles = [(y, x) for y in ys for x in xs]
-        if cancelled is not None and cancelled():
-            raise InterruptedError("Analysis cancelled")
-        selected_tile, selected_probability = None, None
-        if min(height, width) >= size:
-            roi, covered = self._roi_probability(rgb)
-            rows, columns = np.nonzero(covered)
-            y, x = int(rows.min()), int(columns.min())
-            selected_tile = (y, x)
-            selected_probability = roi[y:y + size, x:x + size]
-            tiles = [selected_tile] + [tile for tile in tiles if tile != selected_tile]
-        total = len(tiles)
-        summed = np.zeros((height, width), dtype=np.float32)
-        weights = np.zeros((height, width), dtype=np.float32)
-        # Positive raised-cosine weights soften internal crop edges without zero-weight image borders.
-        axis = np.hanning(size + 2)[1:-1].astype(np.float32)
-        window = axis[:, None] * axis[None, :]
-        if progress is not None:
-            progress(0, total)
-        if cancelled is not None and cancelled():
-            raise InterruptedError("Analysis cancelled")
-        for completed, (y, x) in enumerate(tiles, 1):
-            if cancelled is not None and cancelled():
-                raise InterruptedError("Analysis cancelled")
-            if (y, x) == selected_tile:
-                probability = selected_probability
-            else:
-                tile = np.ascontiguousarray(padded[y:y + size, x:x + size])
-                probability, cls_probability = _run(self.model_b, tile)
-                if not np.isfinite(probability).all() or not np.isfinite(cls_probability):
-                    raise RuntimeError("Model returned a non-finite prediction")
-                probability = cv2.resize(probability, (size, size), interpolation=cv2.INTER_LINEAR)
-            h, w = min(size, height - y), min(size, width - x)
-            summed[y:y + h, x:x + w] += probability[:h, :w] * window[:h, :w]
-            weights[y:y + h, x:x + w] += window[:h, :w]
-            if progress is not None:
-                progress(completed, total)
-        if cancelled is not None and cancelled():
-            raise InterruptedError("Analysis cancelled")
-        return summed / weights >= self.policy["mask_t"]

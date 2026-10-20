@@ -16,6 +16,9 @@ function element(tag = "") {
   const classes = new Set();
   return {
     hidden: /\bhidden\b/.test(tag), disabled: false, dataset: {}, style: {},
+    complete: true, naturalWidth: 20, naturalHeight: 10,
+    rect: { left: 36, top: 60, width: 200, height: 100 },
+    getBoundingClientRect() { return this.rect; },
     classList: { add: (...names) => names.forEach((name) => classes.add(name)),
       remove: (...names) => names.forEach((name) => classes.delete(name)),
       toggle: (name, active) => active ? classes.add(name) : classes.delete(name) },
@@ -27,37 +30,29 @@ function element(tag = "") {
   };
 }
 
-function page(corrupt = false, storage = new Map()) {
+function page(corrupt = false) {
   const nodes = new Map([...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)]
     .map(([tag, id]) => [id, element(tag)]));
   const views = [...html.matchAll(/data-view="([^"]+)"/g)]
     .map(([, view]) => Object.assign(element(), { dataset: { view } }));
-  const modes = [...html.matchAll(/id="([^"]+)"[^>]*data-mode="([^"]+)"/g)]
-    .map(([, id, mode]) => Object.assign(nodes.get(id), { dataset: { mode } }));
   const requests = [], revoked = [];
   const get = (id) => nodes.get(id);
+  const window = element();
+  get("image-stage").rect = { left: 20, top: 44, width: 232, height: 132 };
   runInNewContext(script, {
-    document: { getElementById: get, querySelectorAll: (selector) => selector === "[data-view]" ? views : modes }, window: element(),
-    AbortController, FormData, TextDecoder,
-    localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    document: { getElementById: get, querySelectorAll: () => views }, window,
+    AbortController, FormData,
+    localStorage: { getItem() { throw new Error("mode preferences must not be read"); } },
     URL: { createObjectURL: (file) => `blob:${file.name}`, revokeObjectURL: (url) => revoked.push(url) },
     Image: class {
       naturalWidth = 20; naturalHeight = 10;
       decode() { return corrupt ? Promise.reject(new Error("corrupt")) : Promise.resolve(); }
     },
     fetch: (url, options) => new Promise((resolve, reject) => requests.push({ url, ...options,
-      respond: (data, ok = true) => resolve({ ok, json: async () => data }), reject,
-      stream() {
-        let controller;
-        const body = new ReadableStream({ start(value) { controller = value; } });
-        resolve({ ok: true, body });
-        return {
-          push: (value) => controller.enqueue(typeof value === "string" ? new TextEncoder().encode(value) : value),
-          close: () => controller.close(),
-        };
-      } })),
+      respond: (data, ok = true) => resolve({ ok, json: async () => data }), reject })),
   });
-  return { get, requests, revoked, async select(file, drop = false) {
+  return { get, requests, revoked, view: (name) => views.find((button) => button.dataset.view === name).click(),
+    resize: () => window.emit("resize"), async select(file, drop = false) {
     if (drop) get("dropzone").emit("drop", { preventDefault() {}, dataTransfer: { files: [file] } });
     else { get("file-input").files = [file]; get("file-input").emit("change"); }
     await tick();
@@ -98,7 +93,7 @@ test("clear resets the workspace and an old response cannot replace a new analys
   ui.requests[1].respond(result("new"));
   await tick();
   assert.equal(ui.get("result-image").src, "data:image/png;base64,new-overlay");
-  assert.equal(ui.get("download-mask").download, "second-sloptrace-mask.png");
+  assert.equal(ui.get("download-mask").download, "second-nonslop-mask.png");
   ui.get("clear-file").click();
   assert.equal(ui.get("results").hidden, true);
   assert.equal(ui.get("result-image").src, undefined);
@@ -116,154 +111,197 @@ test("a corrupt image shows an error without starting analysis", async () => {
   assert.deepEqual(ui.revoked, ["blob:broken.png"]);
 });
 
-test("the mode persists across page reloads and Advanced uses its streaming endpoint", async () => {
-  const storage = new Map();
-  const first = page(false, storage);
-  assert.equal(first.get("mode-normal")["aria-pressed"], "true");
-  first.get("mode-advanced").click();
-  assert.equal(storage.get("sloptrace-mode"), "advanced");
-  const ui = page(false, storage);
-  assert.equal(ui.get("mode-advanced")["aria-pressed"], "true");
-  assert.equal(ui.get("mode-normal")["aria-pressed"], "false");
-  await ui.select(image("advanced.png"));
-  assert.equal(ui.requests.length, 1);
-  assert.equal(ui.requests[0].url, "/api/analyze?mode=advanced");
-  assert.equal(ui.get("mode-normal").disabled, true);
-  ui.get("mode-normal").click();
-  assert.equal(ui.requests.length, 1);
-  assert.equal(ui.get("mode-advanced")["aria-pressed"], "true");
+
+test("ROI follows the rendered image bounds and is hidden on the mask view", async () => {
+  const ui = page();
+  await ui.select(image("sample.png"));
+  assert.equal(ui.get("roi-frame").hidden, true);
+  ui.requests[0].respond({ ...result("roi"), roi: { x: 2, y: 1, width: 8, height: 6 } });
+  await tick();
+  assert.equal(ui.get("roi-frame").hidden, false);
+  assert.equal(ui.get("roi-caption").hidden, false);
+  assert.deepEqual(ui.get("roi-frame").style, { left: "36px", top: "26px", width: "80px", height: "60px" });
+  const download = ui.get("download-mask").href;
+  ui.view("mask");
+  assert.equal(ui.get("roi-frame").hidden, true);
+  assert.equal(ui.get("roi-caption").hidden, true);
+  ui.view("original");
+  assert.equal(ui.get("roi-frame").hidden, false);
+  ui.view("overlay");
+  assert.equal(ui.get("roi-frame").hidden, false);
+  assert.equal(ui.get("download-mask").href, download);
+  ui.get("result-image").rect = { left: 84, top: 76, width: 100, height: 50 };
+  ui.resize();
+  assert.deepEqual(ui.get("roi-frame").style, { left: "74px", top: "37px", width: "40px", height: "30px" });
+});
+
+test("ROI waits for the normalized image to load and stays hidden after clearing", async () => {
+  const ui = page();
+  await ui.select(image("rotated.png"));
+  ui.get("result-image").complete = false;
+  ui.requests[0].respond({ ...result("rotated"), original_base64: "normalized", roi: { x: 0, y: 0, width: 20, height: 10 } });
+  await tick();
+  assert.equal(ui.get("roi-frame").hidden, true);
+  ui.get("result-image").complete = true;
+  ui.get("result-image").emit("load");
+  assert.equal(ui.get("roi-frame").hidden, false);
+  ui.get("original-image").naturalWidth = 10;
+  ui.get("original-image").naturalHeight = 20;
+  ui.view("original");
+  assert.equal(ui.get("original-image").src, "data:image/png;base64,normalized");
+  assert.equal(ui.get("roi-frame").hidden, true);
+  ui.get("original-image").naturalWidth = 20;
+  ui.get("original-image").naturalHeight = 10;
+  ui.get("original-image").emit("load");
+  assert.equal(ui.get("roi-frame").hidden, false);
   ui.get("clear-file").click();
-  assert.equal(ui.get("mode-normal").disabled, false);
-  assert.equal(storage.get("sloptrace-mode"), "advanced");
+  ui.get("original-image").emit("load");
+  ui.resize();
+  assert.equal(ui.get("roi-frame").hidden, true);
+  assert.equal(ui.get("roi-caption").hidden, true);
 });
 
-test("blocked localStorage does not prevent selecting an analysis mode", async () => {
-  const storage = { get() { throw new Error("blocked"); }, set() { throw new Error("blocked"); } };
-  const ui = page(false, storage);
-  assert.equal(ui.get("mode-normal")["aria-pressed"], "true");
-  ui.get("mode-advanced").click();
-  await ui.select(image("advanced.png"));
-  assert.equal(ui.requests[0].url, "/api/analyze?mode=advanced");
-});
-
-test("Advanced displays live progress from split lines and waits at 100% for the result", async () => {
-  const ui = page();
-  ui.get("mode-advanced").click();
-  await ui.select(image("advanced.png"));
-  assert.equal(ui.get("analyzing-label").textContent, "Загружаем изображение…");
-  assert.equal(ui.get("tile-progress").hidden, true);
-  const stream = ui.requests[0].stream();
-  stream.push('{"type":"progress","completed":0,');
-  await tick();
-  assert.equal(ui.get("tile-progress").hidden, true);
-  stream.push('"total":4,"percent":0}\n');
-  await tick();
-  assert.equal(ui.get("progress-percent").textContent, "0 %");
-  assert.equal(ui.get("progress-detail").textContent, "0 из 4 фрагментов");
-  stream.push('\n{"type":"progress","completed":1,"total":4,"percent":25}\r\n');
-  await tick();
-  assert.equal(ui.get("progress-percent").textContent, "25 %");
-  assert.equal(ui.get("progress-fill").style.width, "25%");
-  assert.equal(ui.get("progress-bar")["aria-valuenow"], "25");
-  assert.equal(ui.get("progress-detail").textContent, "1 из 4 фрагментов");
-  stream.push('{"type":"progress","completed":4,"total":4,"percent":100}\n');
-  await tick();
-  assert.equal(ui.get("progress-percent").textContent, "100 %");
-  assert.equal(ui.get("analyzing-label").textContent, "Готовим результат…");
-  assert.equal(ui.get("results").hidden, true);
-  assert.equal(ui.get("analyzing-state").hidden, false);
-  stream.push(JSON.stringify({ type: "result", result: result("advanced") }));
-  stream.close();
-  await tick();
-  assert.equal(ui.get("result-image").src, "data:image/png;base64,advanced-overlay");
-  assert.equal(ui.get("analyzing-state").hidden, true);
-  assert.equal(ui.get("mode-normal").disabled, false);
-});
-
-test("switching mode after a completed analysis reruns the same file once", async () => {
-  const ui = page(), file = image("sample.png");
-  await ui.select(file);
-  ui.requests[0].respond(result("normal"));
-  await tick();
-  ui.get("mode-advanced").click();
-  assert.equal(ui.requests.length, 2);
-  assert.equal(ui.requests[1].url, "/api/analyze?mode=advanced");
-  assert.equal(ui.requests[1].body.get("file"), file);
-  assert.equal(ui.get("results").hidden, true);
-  assert.equal(ui.get("original-image").hidden, false);
-  assert.equal(ui.get("analyzing-state").hidden, false);
-  ui.get("mode-advanced").click();
-  assert.equal(ui.requests.length, 2);
-});
-
-test("clearing an Advanced stream prevents stale progress and results from replacing a new image", async () => {
-  const ui = page();
-  ui.get("mode-advanced").click();
-  await ui.select(image("first.png"));
-  const oldStream = ui.requests[0].stream();
-  oldStream.push('{"type":"progress","completed":1,"total":4,"percent":25}\n');
-  await tick();
-  ui.get("clear-file").click();
-  assert.equal(ui.requests[0].signal.aborted, true);
-  assert.equal(ui.get("analyzing-state").hidden, true);
-  await ui.select(image("second.png"));
-  oldStream.push('{"type":"progress","completed":3,"total":4,"percent":75}\n' + JSON.stringify({ type: "result", result: result("old") }) + '\n');
-  await tick();
-  assert.equal(ui.get("original-image").src, "blob:second.png");
-  assert.equal(ui.get("results").hidden, true);
-  assert.equal(ui.get("tile-progress").hidden, true);
-  const newStream = ui.requests[1].stream();
-  newStream.push(JSON.stringify({ type: "result", result: result("new") }) + '\n');
-  await tick();
-  assert.equal(ui.get("result-image").src, "data:image/png;base64,new-overlay");
-  assert.equal(ui.get("download-mask").download, "second-sloptrace-mask.png");
-});
-
-test("stream errors preserve split UTF-8 text and release the processing state", async () => {
-  const ui = page();
-  ui.get("mode-advanced").click();
-  await ui.select(image("advanced.png"));
-  const stream = ui.requests[0].stream();
-  const message = "Сервис занят. Попробуйте ещё раз.";
-  const bytes = new TextEncoder().encode(JSON.stringify({ type: "error", detail: message }) + '\n');
-  const split = bytes.findIndex((byte) => byte > 127) + 1;
-  stream.push(bytes.slice(0, split));
-  await tick();
-  stream.push(bytes.slice(split));
-  await tick();
-  assert.equal(ui.get("error-message").textContent, message);
-  assert.equal(ui.get("error-message").hidden, false);
-  assert.equal(ui.get("analyzing-state").hidden, true);
-  assert.equal(ui.get("mode-normal").disabled, false);
-  assert.equal(ui.get("results").hidden, true);
-});
-
-for (const [name, response] of [
-  ["malformed", "invalid JSON\n"],
-  ["incomplete", '{"type":"progress","completed":1,"total":2,"percent":50}\n'],
-  ["invalid progress", '{"type":"progress","completed":3,"total":2,"percent":150}\n'],
-]) {
-  test(`an ${name} Advanced response shows an error`, async () => {
+test("missing or malformed ROI does not prevent showing a valid analysis", async () => {
+  for (const roi of [undefined, null, "invalid", {}, { x: -1, y: 0, width: 5, height: 5 },
+    { x: 0, y: 0, width: 21, height: 10 }, { x: 0, y: 0, width: 5, height: 0 },
+    { x: "0", y: 0, width: 5, height: 5 }, { x: 0, y: 0.5, width: 5, height: 5 },
+    { x: NaN, y: 0, width: 5, height: 5 }]) {
     const ui = page();
-    ui.get("mode-advanced").click();
-    await ui.select(image("advanced.png"));
-    const stream = ui.requests[0].stream();
-    stream.push(response);
-    stream.close();
+    await ui.select(image("sample.png"));
+    ui.requests[0].respond({ ...result("invalid-roi"), roi });
     await tick();
-    assert.equal(ui.get("error-message").hidden, false);
-    assert.equal(ui.get("analyzing-state").hidden, true);
-    assert.equal(ui.get("file-input").disabled, false);
-  });
-}
+    assert.equal(ui.get("results").hidden, false);
+    assert.equal(ui.get("error-message").hidden, true);
+    assert.equal(ui.get("roi-frame").hidden, true);
+    assert.equal(ui.get("roi-caption").hidden, true);
+  }
+});
 
-test("HTTP errors in Advanced show the service error without expecting a stream", async () => {
+test("selecting another image hides the old ROI during analysis and after an error", async () => {
   const ui = page();
-  ui.get("mode-advanced").click();
-  await ui.select(image("advanced.png"));
-  ui.requests[0].respond({ detail: "Сервис занят. Попробуйте ещё раз." }, false);
+  await ui.select(image("first.png"));
+  ui.requests[0].respond({ ...result("first"), roi: { x: 2, y: 1, width: 8, height: 6 } });
+  await tick();
+  assert.equal(ui.get("roi-frame").hidden, false);
+  await ui.select(image("second.png"));
+  assert.equal(ui.get("roi-frame").hidden, true);
+  assert.equal(ui.get("roi-caption").hidden, true);
+  assert.equal(ui.get("analyzing-state").hidden, false);
+  ui.requests[1].respond({ detail: "Сервис занят. Попробуйте ещё раз." }, false);
   await tick();
   assert.equal(ui.get("error-message").textContent, "Сервис занят. Попробуйте ещё раз.");
   assert.equal(ui.get("analyzing-state").hidden, true);
   assert.equal(ui.get("file-input").disabled, false);
+  ui.get("original-image").emit("load");
+  assert.equal(ui.get("roi-frame").hidden, true);
+  assert.equal(ui.get("roi-caption").hidden, true);
+});
+
+test("the header has the search subtitle and no analysis mode controls", () => {
+  assert.match(html, /Поиск ИИ-изменений/);
+  assert.doesNotMatch(html, /data-mode=|mode-normal|mode-advanced|tile-progress/);
+});
+
+test("the edit-source label appears below the verdict without changing mask and ROI", async () => {
+  const ui = page();
+  await ui.select(image("sample.png"));
+  ui.requests[0].respond({ ...result("source"),
+    edit_source: { label: "flux1filldev", class_id: 2, confidence: 0.91 },
+    roi: { x: 2, y: 1, width: 8, height: 6 } });
+  await tick();
+  assert.equal(ui.get("edit-source").textContent,
+    "Вероятно, исходное изображение было изменено с помощью ИИ-инструментов");
+  assert.equal(ui.get("edit-source").hidden, false);
+  assert.equal(ui.get("roi-frame").hidden, false);
+  assert.equal(ui.get("result-image").src, "data:image/png;base64,source-overlay");
+  ui.view("mask");
+  assert.equal(ui.get("edit-source").hidden, false);
+  assert.equal(ui.get("result-image").src, "data:image/png;base64,source-mask");
+});
+
+for (const [label, area_fraction, manipulated, title, explanation] of [
+  ["non-ai", 0.0999, false, "ИИ-изменения не найдены",
+    "Вероятно, изображение не было изменено с помощью ИИ-инструментов"],
+  ["non-ai", 0.10, false, "ИИ-изменения не найдены",
+    "Вероятно, изображение не было изменено с помощью ИИ-инструментов"],
+  ["non-ai", 0.1001, true, "Найдены ИИ-изменения", "Тип изменений определить не удалось"],
+  ["flux1dev", 0.005, false, "ИИ-изменения не найдены",
+    "Вероятно, изображение было сгенерировано с помощью ИИ-инструментов"],
+  ["flux1dev", 0.01, true, "Найдены ИИ-изменения",
+    "Вероятно, изображение было сгенерировано с помощью ИИ-инструментов"],
+]) {
+  test(`the API verdict for ${label} at mask fraction ${area_fraction} displays its expected explanation`, async () => {
+    const ui = page();
+    await ui.select(image("sample.png"));
+    ui.requests[0].respond({ ...result("verdict"), manipulated, area_fraction,
+      edit_source: { label } });
+    await tick();
+    assert.equal(ui.get("result-title").textContent, title);
+    assert.equal(ui.get("edit-source").textContent, explanation);
+    assert.equal(ui.get("edit-source").hidden, false);
+    assert.equal(ui.get("result-image").src, "data:image/png;base64,verdict-overlay");
+    ui.view("mask");
+    assert.equal(ui.get("result-image").src, "data:image/png;base64,verdict-mask");
+  });
+}
+
+for (const [label, text] of [
+  ["ps", "Вероятно, изображение было изменено в Photoshop или аналогичной программе"],
+  ["flux1dev", "Вероятно, изображение было сгенерировано с помощью ИИ-инструментов"],
+  ["flux1filldev", "Вероятно, исходное изображение было изменено с помощью ИИ-инструментов"],
+  ["non-ai", "Вероятно, изображение не было изменено с помощью ИИ-инструментов"],
+]) {
+  test(`edit-source class ${label} displays its explanation`, async () => {
+    const ui = page();
+    await ui.select(image("sample.png"));
+    ui.requests[0].respond({ ...result("source"), manipulated: label !== "non-ai",
+      area_fraction: 0.10, edit_source: { label } });
+    await tick();
+    assert.equal(ui.get("edit-source").textContent, text);
+    assert.equal(ui.get("edit-source").hidden, false);
+  });
+}
+
+test("an absent, malformed or unknown edit-source label shows the fallback explanation", async () => {
+  for (const edit_source of [undefined, null, {}, { label: null }, { label: 2 }, { label: "  " },
+    { label: "Nano Banana" }]) {
+    const ui = page();
+    await ui.select(image("sample.png"));
+    ui.requests[0].respond({ ...result("source"), edit_source });
+    await tick();
+    assert.equal(ui.get("results").hidden, false);
+    assert.equal(ui.get("edit-source").hidden, false);
+    assert.equal(ui.get("edit-source").textContent, "Не удалось определить источник изменений");
+    assert.equal(ui.get("error-message").hidden, true);
+  }
+});
+
+test("source results are hidden during another analysis and after clearing", async () => {
+  const ui = page();
+  await ui.select(image("first.png"));
+  ui.requests[0].respond({ ...result("first"), edit_source: { label: "ps" } });
+  await tick();
+  assert.equal(ui.get("results").hidden, false);
+  await ui.select(image("second.png"));
+  assert.equal(ui.get("results").hidden, true);
+  ui.requests[1].respond(result("second"));
+  await tick();
+  assert.equal(ui.get("edit-source").hidden, false);
+  assert.equal(ui.get("edit-source").textContent, "Не удалось определить источник изменений");
+  ui.get("clear-file").click();
+  assert.equal(ui.get("results").hidden, true);
+});
+
+test("incomplete and network failures release the loading state", async () => {
+  for (const networkFailure of [false, true]) {
+    const ui = page();
+    await ui.select(image("sample.png"));
+    if (networkFailure) ui.requests[0].reject(new Error("network unavailable"));
+    else ui.requests[0].respond({ manipulated: true });
+    await tick();
+    assert.equal(ui.get("error-message").hidden, false);
+    assert.equal(ui.get("analyzing-state").hidden, true);
+    assert.equal(ui.get("file-input").disabled, false);
+    assert.equal(ui.get("results").hidden, true);
+  }
 });

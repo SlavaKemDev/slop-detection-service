@@ -16,11 +16,18 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def prepare(source: Path, checkpoint_a: Path, checkpoint_b: Path, root: Path = ROOT):
+def prepare(source: Path, checkpoint_a: Path, checkpoint_b: Path, root: Path = ROOT,
+            classifier: Path | None = None):
     manifest = json.loads((root / "models/manifest.json").read_text())
-    checkpoints = ((checkpoint_a, manifest["checkpoints"]["A"]),
-                   (checkpoint_b, manifest["checkpoints"]["B"]))
-    for path, expected in ((source, manifest["source_zip"]), *checkpoints):
+    checkpoints = [(checkpoint_a, manifest["checkpoints"]["A"], root / "models/A.pth"),
+                   (checkpoint_b, manifest["checkpoints"]["B"], root / "models/B.pth")]
+    if classifier is not None:
+        metadata = json.loads((root / "models/edit_source/manifest.json").read_text())
+        if metadata["segmenter_release"] != manifest["selected_run"]:
+            raise ValueError("Classifier and segmenter releases differ")
+        checkpoints.append((classifier, metadata["checkpoint"], root / "models/edit_source/best.pth"))
+    inputs = [(source, manifest["source_zip"]), *((path, info) for path, info, _ in checkpoints)]
+    for path, expected in inputs:
         if path.stat().st_size != expected["bytes"] or sha256(path) != expected["sha256"]:
             raise ValueError(f"Файл не соответствует замороженному релизу: {path}")
     expected_files = {entry["path"]: entry["sha256"] for entry in manifest["files"]}
@@ -33,15 +40,13 @@ def prepare(source: Path, checkpoint_a: Path, checkpoint_b: Path, root: Path = R
     for path, data in targets.items():
         if path.exists() and path.read_bytes() != data:
             raise FileExistsError(f"Не перезаписываю изменённый исходник: {path}")
-    for checkpoint, expected in checkpoints:
-        target = root / "models" / expected["name"]
+    for checkpoint, expected, target in checkpoints:
         if target.exists() and sha256(target) != expected["sha256"]:
             raise FileExistsError(f"Не перезаписываю другие веса: {target}")
     for path, data in targets.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    for checkpoint, expected in checkpoints:
-        target = root / "models" / expected["name"]
+    for checkpoint, expected, target in checkpoints:
         if target.exists():
             continue
         partial = target.with_suffix(".partial")
@@ -50,13 +55,14 @@ def prepare(source: Path, checkpoint_a: Path, checkpoint_b: Path, root: Path = R
         if sha256(partial) != expected["sha256"]:
             raise ValueError(f"Ошибка копирования; сохранён файл {partial}")
         partial.replace(target)
-    print(f"Готово: {manifest['selected_run']} → {root / 'models'} (A.pth + B.pth)")
+    print(f"Готово: {manifest['selected_run']} -> {root / 'models'}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="source.zip выбранного модельного релиза")
-    parser.add_argument("checkpoint_a", type=Path, help="A.pth из soup_sel")
-    parser.add_argument("checkpoint_b", type=Path, help="B.pth из soup_sel")
+    parser.add_argument("checkpoint_a", type=Path, help="A.pth выбранного релиза")
+    parser.add_argument("checkpoint_b", type=Path, help="B.pth выбранного релиза")
+    parser.add_argument("--classifier", type=Path, help="best.pth классификатора источника изменения")
     args = parser.parse_args()
-    prepare(args.source, args.checkpoint_a, args.checkpoint_b)
+    prepare(args.source, args.checkpoint_a, args.checkpoint_b, classifier=args.classifier)

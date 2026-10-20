@@ -1,0 +1,47 @@
+{
+  "selected_run": "edit_type_roi_fusion_epoch07",
+  "source_host": "hse-hpc",
+  "segmenter_release": "roi_soup_big_nogate",
+  "checkpoint": {
+    "name": "best.pth",
+    "bytes": 6241880,
+    "sha256": "d59c5533a80050c001f10c5c1cbe61ef8d5ef5556c089172e258fa2293efdc12",
+    "weight_source": "model",
+    "server_path": "/scratch/ws/aaturevich-aic/runs_edit_classifier/20261020-roi-fusion-v1/roi-fusion/best.pth"
+  },
+  "architecture": "mobilenetv3_small_100.lamb_in1k+frozen_b_roi536",
+  "classes": [
+    "ps",
+    "flux1dev",
+    "flux1filldev",
+    "non-ai"
+  ],
+  "feature_dimension": 536,
+  "feature_blocks": [
+    512,
+    16,
+    8
+  ],
+  "roi_feature_dimension": 1024,
+  "fusion_feature_dimension": 1560,
+  "detector_sha256": "cfbbb9ee6eefb6307f4c411843f466339e3555ec64637b539590c58cb1f1505e",
+  "selected_epoch": 7,
+  "selection_metric": "clean_validation.end_to_end.macro_f1",
+  "validation_macro_f1": 0.8809529162313042,
+  "validation_accuracy": 0.8834383438343835,
+  "validation_count": 2222,
+  "training_commit": "ef9ba8522784c1699ff822448461d349a2284f15",
+  "input": "Masked ImageNet RGB plus binary occupancy from native B ROI -> trainable MobileNet1024; concatenate with train-zscore536 B features -> Linear1560x4",
+  "context": "B uses original unmasked native RGB and same-pass masked feature pooling; ROI MobileNet sees normalized RGB only within the predicted mask",
+  "empty_view_policy": "non-ai, confidence=null; no classification evidence for empty or missing B ROI",
+  "classifier_strict_gflops": 0.332687552,
+  "classifier_gflops_with_normalization": 0.332688628,
+  "pool_arithmetic_upper_gflops": 0.003400845,
+  "estimated_pipeline_gflops": 95.466568897,
+  "cache_sha256": {
+    "samples.csv": "ef3f6c6310f828535e0b7504e2408c329ca7c170a7d6f743532f9da508b2037c",
+    "embeddings.npy": "74e0f055b8291810c6368a91b0d5decfadeb897839679af1bc8bc11c58987d84",
+    "empty.npy": "643664c732010e1a419584604714ff37f7b9182e67b5ab948351636d943441e8",
+    "cache.json": "09e0a92d72478dd16755462e90942e84779adebda8cc047a0c9b0a2a419c5a79"
+  }
+}

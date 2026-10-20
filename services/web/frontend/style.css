@@ -59,35 +59,10 @@ button:focus-visible,a:focus-visible {
   letter-spacing:-1px;
   white-space:nowrap
 }
-.mode-controls {
-  display:flex;
-  flex-shrink:0;
-  gap:3px;
-  padding:4px;
-  border:1px solid #dce5ef;
-  border-radius:10px;
-  background:#e9eff6
-}
-.mode-controls button {
-  padding:8px 13px;
-  border:0;
-  border-radius:6px;
-  background:transparent;
-  color:#63748b;
+.header-subtitle {
+  color:var(--muted);
   font-size:12px;
-  font-weight:500;
-  transition:color .18s,background .18s,box-shadow .18s
-}
-.mode-controls button:hover:not(:disabled) {
-  color:var(--ink)
-}
-.mode-controls button.selected {
-  background:var(--surface);
-  color:var(--ink);
-  box-shadow:0 1px 4px #27466d18
-}
-.mode-controls button:disabled {
-  opacity:.65
+  text-align:right
 }
 .workspace {
   display:flex;
@@ -221,6 +196,29 @@ button:focus-visible,a:focus-visible {
   width:auto;
   height:auto
 }
+.roi-frame {
+  position:absolute;
+  border:1.5px dashed #f0c34f;
+  filter:drop-shadow(0 0 .65px #3c2d14);
+  pointer-events:none
+}
+.roi-caption {
+  display:flex;
+  align-items:center;
+  gap:7px;
+  margin:0;
+  padding:0 20px 13px;
+  color:#796a4b;
+  font-size:10px;
+  line-height:1.5
+}
+.roi-caption::before {
+  content:"";
+  flex-shrink:0;
+  width:14px;
+  height:10px;
+  border:1px dashed #b38a28
+}
 .image-stage.mask-view {
   background:#1e293b
 }
@@ -276,39 +274,6 @@ button:focus-visible,a:focus-visible {
   font-size:11px;
   line-height:1.45
 }
-.progress-percent {
-  flex-shrink:0;
-  margin-left:3px;
-  color:#315d8d;
-  font-size:21px;
-  font-weight:550;
-  letter-spacing:-.6px;
-  font-variant-numeric:tabular-nums
-}
-.tile-progress {
-  margin-top:22px
-}
-.progress-bar {
-  height:5px;
-  overflow:hidden;
-  border-radius:5px;
-  background:#e6edf6
-}
-.progress-bar span {
-  display:block;
-  width:0;
-  height:100%;
-  border-radius:inherit;
-  background:linear-gradient(90deg,#678fb9,#3b82f6);
-  transition:width .22s ease-out
-}
-.progress-detail {
-  margin:10px 0 0;
-  color:#73859b;
-  font-size:10px;
-  text-align:right;
-  font-variant-numeric:tabular-nums
-}
 .spinner {
   width:17px;
   height:17px;
@@ -324,6 +289,16 @@ button:focus-visible,a:focus-visible {
   gap:20px;
   padding:14px 20px;
   border-top:1px solid var(--border)
+}
+.result-summary {
+  min-width:0
+}
+.edit-source {
+  margin:7px 0 0 16px;
+  color:var(--muted);
+  font-size:10px;
+  line-height:1.5;
+  overflow-wrap:anywhere
 }
 .verdict {
   display:flex;
@@ -450,25 +425,12 @@ button:focus-visible,a:focus-visible {
   .brand {
     font-size:23px
   }
-  .mode-controls {
-    gap:2px;
-    padding:3px;
-    border-radius:8px
-  }
-  .mode-controls button {
-    padding:8px 10px;
-    font-size:11px
-  }
-  .analysis-card {
-    padding:18px
-  }
-  .analysis-heading {
-    gap:10px
-  }
-  .progress-percent {
-    font-size:19px
-  }
-  .workspace {
+  .header-subtitle {
+  color:var(--muted);
+  font-size:12px;
+  text-align:right
+}
+.workspace {
     border-radius:7px
   }
   .toolbar {
@@ -492,6 +454,9 @@ button:focus-visible,a:focus-visible {
   .result-bar {
     padding:12px;
     gap:12px
+  }
+  .roi-caption {
+    padding:0 12px 12px
   }
   .verdict {
     gap:7px

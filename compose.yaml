@@ -41,6 +41,7 @@ services:
     environment:
       DEVICE: cpu
       MODEL_PATH: /app/services/inference/models/A.pth
+      EDIT_SOURCE_MODEL_PATH: /app/services/inference/models/edit_source/best.pth
     volumes:
       - type: bind
         source: ./services/inference/models/A.pth
@@ -51,6 +52,12 @@ services:
       - type: bind
         source: ./services/inference/models/B.pth
         target: /app/services/inference/models/B.pth
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./services/inference/models/edit_source/best.pth
+        target: /app/services/inference/models/edit_source/best.pth
         read_only: true
         bind:
           create_host_path: false

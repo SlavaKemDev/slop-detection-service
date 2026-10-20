@@ -4,19 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f3f6fa">
-  <title>SlopTrace</title>
+  <title>NonSlop</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%231e293b'/%3E%3Cpath d='M13 9H9v9m18 13h4v-9M23 9h8v5M9 26v5h8' fill='none' stroke='%23f3f6fa' stroke-width='3'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/style.css?v=3d2a4e231027">
-  <script src="/app.js?v=b53ced0926a1" defer></script>
+  <link rel="stylesheet" href="/style.css?v=2e1a6e7e6163">
+  <script src="/app.js?v=c63ca191b871" defer></script>
 </head>
 <body>
   <div class="app">
     <header class="header">
-      <a class="brand" href="/" aria-label="SlopTrace — главная">SlopTrace</a>
-      <div class="mode-controls" role="group" aria-label="Режим анализа">
-        <button id="mode-normal" type="button" data-mode="normal" aria-pressed="true" class="selected" title="Быстрый анализ изображения">Normal</button>
-        <button id="mode-advanced" type="button" data-mode="advanced" aria-pressed="false" title="Подробный анализ всего изображения">Advanced</button>
-      </div>
+      <a class="brand" href="/" aria-label="NonSlop - главная">NonSlop</a>
+      <span class="header-subtitle">Поиск ИИ-изменений</span>
     </header>
     <main>
       <input id="file-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
@@ -36,24 +33,21 @@
           </div>
           <img id="original-image" class="preview-image" alt="Загруженное изображение" hidden>
           <img id="result-image" class="preview-image" alt="Результат анализа" hidden>
+          <div id="roi-frame" class="roi-frame" aria-hidden="true" hidden></div>
           <div id="analyzing-state" class="analyzing-state" role="status" hidden>
             <div class="analysis-card">
               <div class="analysis-heading">
                 <span class="analysis-icon" aria-hidden="true"><span class="spinner"></span></span>
-                <div class="analysis-copy"><span id="analysis-kicker" class="analysis-kicker">Анализ изображения</span><p id="analyzing-label">Проверяем изображение…</p></div>
-                <strong id="progress-percent" class="progress-percent" hidden>0 %</strong>
-              </div>
-              <div id="tile-progress" class="tile-progress" hidden>
-                <div id="progress-bar" class="progress-bar" role="progressbar" aria-label="Прогресс анализа" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="progress-fill"></span></div>
-                <p id="progress-detail" class="progress-detail"></p>
+                <div class="analysis-copy"><span id="analysis-kicker" class="analysis-kicker">Анализ изображения</span><p id="analyzing-label">Проверяем изображение...</p></div>
               </div>
             </div>
           </div>
         </div>
         <div id="results" class="result-bar" aria-live="polite" hidden>
-          <div class="verdict"><span class="verdict-dot" aria-hidden="true"></span><h1 id="result-title"></h1><span id="area-value" class="result-detail"></span><span id="time-value" class="result-detail"></span></div>
-          <div class="result-actions"><div class="view-controls" role="group" aria-label="Вид изображения"><button type="button" data-view="original" aria-pressed="false">Оригинал</button><button type="button" data-view="overlay" aria-pressed="true" class="selected">Области</button><button type="button" data-view="mask" aria-pressed="false">Маска</button></div><a id="download-mask" class="button secondary download" download="sloptrace-mask.png" aria-label="Скачать маску в формате PNG"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 14v4h14v-4" stroke="currentColor" stroke-width="1.4"/></svg><span>PNG</span></a></div>
+          <div class="result-summary"><div class="verdict"><span class="verdict-dot" aria-hidden="true"></span><h1 id="result-title"></h1><span id="area-value" class="result-detail"></span><span id="time-value" class="result-detail"></span></div><p id="edit-source" class="edit-source" hidden></p></div>
+          <div class="result-actions"><div class="view-controls" role="group" aria-label="Вид изображения"><button type="button" data-view="original" aria-pressed="false">Оригинал</button><button type="button" data-view="overlay" aria-pressed="true" class="selected">Области</button><button type="button" data-view="mask" aria-pressed="false">Маска</button></div><a id="download-mask" class="button secondary download" download="nonslop-mask.png" aria-label="Скачать маску в формате PNG"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 14v4h14v-4" stroke="currentColor" stroke-width="1.4"/></svg><span>PNG</span></a></div>
         </div>
+        <p id="roi-caption" class="roi-caption" hidden>ROI - область, выбранная для детальной проверки.</p>
         <p id="error-message" class="error-message" role="alert" hidden></p>
       </section>
     </main>
