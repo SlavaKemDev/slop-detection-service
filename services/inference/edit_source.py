@@ -138,7 +138,8 @@ class EditSourceClassifier:
         if not torch.isfinite(mask).all() or (mask < 0).any() or (mask > 1).any():
             raise ValueError("mask occupancy must be finite and in [0, 1]")
         if not mask.any():
-            return {"class_id": 3, "label": "non-ai", "confidence": None, "empty_view": True}
+            return {"class_id": 3, "label": "non-ai", "confidence": None,
+                    "probabilities": None, "empty_view": True}
         embeddings = pool_features(feature_maps, mask).to(self.device)
         image = roi_input(rgb_roi, mask[0, 0].detach().cpu().numpy()).unsqueeze(0).to(self.device)
         with torch.autocast(self.device, dtype=torch.float16, enabled=self.device == "cuda"):
@@ -147,5 +148,7 @@ class EditSourceClassifier:
             raise RuntimeError("Edit-source model returned an invalid prediction")
         probabilities = logits.float().softmax(1)[0]
         index = int(probabilities.argmax().item())
+        scores = probabilities.tolist()
         return {"class_id": index, "label": self.classes[index],
-                "confidence": float(probabilities[index].item()), "empty_view": False}
+                "confidence": scores[index], "probabilities": dict(zip(self.classes, scores)),
+                "empty_view": False}

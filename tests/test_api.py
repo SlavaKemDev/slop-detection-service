@@ -34,7 +34,9 @@ class Detector:
         mask = np.zeros((image.height, image.width), np.uint8)
         mask[4:8, 10:16] = 255
         return SimpleNamespace(mask=mask, inference_ms=12.5, roi=None,
-                               edit_source=dict(label="flux1dev", class_id=1, confidence=0.79))
+                               edit_source=dict(label="flux1dev", class_id=1, confidence=0.79,
+                                                probabilities={"ps": 0.1, "flux1dev": 0.79,
+                                                               "flux1filldev": 0.07, "non-ai": 0.04}))
 
 
 @pytest.fixture
@@ -58,7 +60,9 @@ def test_worker_returns_binary_native_mask_and_overlay(worker_client):
     assert (body["width"], body["height"]) == (40, 24)
     assert body["device"] == "cpu"
     assert body["roi"] is None
-    assert body["edit_source"] == dict(label="flux1dev", class_id=1, confidence=0.79)
+    assert body["edit_source"] == dict(label="flux1dev", class_id=1, confidence=0.79,
+                                       probabilities={"ps": 0.1, "flux1dev": 0.79,
+                                                      "flux1filldev": 0.07, "non-ai": 0.04})
     assert response.headers["content-type"].startswith("application/json")
     assert response.headers["cache-control"] == "no-store"
     mask = Image.open(io.BytesIO(base64.b64decode(body["mask_base64"])))
@@ -70,7 +74,8 @@ def test_worker_returns_binary_native_mask_and_overlay(worker_client):
 
 @pytest.mark.parametrize("positive_pixels,label,manipulated", [
     (0, "ps", False),
-    (99, "ps", False),
+    (1, "ps", True),
+    (99, "ps", True),
     (100, "ps", True),
     (101, "ps", True),
     (999, "ps", True),
@@ -78,22 +83,25 @@ def test_worker_returns_binary_native_mask_and_overlay(worker_client):
     (1001, "ps", True),
     (5000, "ps", True),
     (0, "non-ai", False),
+    (1, "non-ai", False),
     (99, "non-ai", False),
     (100, "non-ai", False),
     (101, "non-ai", False),
     (999, "non-ai", False),
     (1000, "non-ai", False),
-    (1001, "non-ai", True),
-    (5000, "non-ai", True),
-    (99, "flux1dev", False),
+    (1001, "non-ai", False),
+    (5000, "non-ai", False),
+    (99, "flux1dev", True),
     (100, "flux1dev", True),
     (101, "flux1filldev", True),
-    (99, None, False),
+    (0, None, False),
+    (1, None, True),
+    (99, None, True),
     (100, None, True),
-    (99, "unknown", False),
+    (99, "unknown", True),
     (100, "unknown", True),
 ])
-def test_verdict_combines_source_and_area_boundaries_without_erasing_masks(
+def test_verdict_uses_nonempty_mask_and_source_without_area_thresholds(
         positive_pixels, label, manipulated):
     image = Image.new("RGB", (100, 100), "#abcdee")
     mask = np.zeros((100, 100), dtype=np.uint8)
@@ -242,7 +250,9 @@ def test_gateway_forwards_mask_roi_and_edit_source_together(monkeypatch):
     expected = dict(manipulated=True, area_fraction=0.125, width=40, height=24,
                     mask_base64="mask", overlay_base64="overlay", original_base64=None,
                     roi=dict(x=0, y=0, width=40, height=24),
-                    edit_source=dict(label="flux1filldev", class_id=2, confidence=0.7923))
+                    edit_source=dict(label="flux1filldev", class_id=2, confidence=0.7923,
+                                     probabilities={"ps": 0.05, "flux1dev": 0.1,
+                                                    "flux1filldev": 0.7923, "non-ai": 0.0577}))
 
     def respond(request):
         assert request.method == "POST" and request.url.path == "/analyze"

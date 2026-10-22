@@ -123,7 +123,10 @@ def test_loaded_fusion_matches_rgb_then_zscored_b_concatenation_and_softmax(chec
     index = int(probabilities.argmax())
     result = classifier.predict(maps, mask, rgb)
     assert result == dict(class_id=index, label=CLASSES[index], empty_view=False,
-                          confidence=pytest.approx(float(probabilities[index])))
+                          confidence=pytest.approx(float(probabilities[index])),
+                          probabilities=pytest.approx(dict(zip(CLASSES, probabilities.tolist()))))
+    assert sum(result["probabilities"].values()) == pytest.approx(1)
+    assert result["confidence"] == result["probabilities"][result["label"]]
     assert not classifier.model.training
 
 
@@ -140,7 +143,7 @@ def test_empty_view_is_non_ai_without_rgb_features_or_network(checkpoint):
     classifier = EditSourceClassifier(checkpoint[0], "cpu", B_SHA)
     classifier.model = Mock(side_effect=AssertionError("empty view reached network"))
     assert classifier.predict(None, torch.zeros(1, 1, 1, 1), None) == dict(
-        class_id=3, label="non-ai", confidence=None, empty_view=True)
+        class_id=3, label="non-ai", confidence=None, probabilities=None, empty_view=True)
     classifier.model.assert_not_called()
 
 

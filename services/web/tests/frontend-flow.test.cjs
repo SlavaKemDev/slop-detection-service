@@ -25,6 +25,7 @@ function element(tag = "") {
     addEventListener(type, callback) { (listeners[type] ??= []).push(callback); },
     emit(type, event = {}) { for (const callback of listeners[type] ?? []) callback(event); },
     click() { if (!this.disabled) this.emit("click"); },
+    contains(target) { return target === this; },
     setAttribute(name, value) { this[name] = value; },
     removeAttribute(name) { delete this[name]; },
   };
@@ -51,7 +52,7 @@ function page(corrupt = false) {
     fetch: (url, options) => new Promise((resolve, reject) => requests.push({ url, ...options,
       respond: (data, ok = true) => resolve({ ok, json: async () => data }), reject })),
   });
-  return { get, requests, revoked, view: (name) => views.find((button) => button.dataset.view === name).click(),
+  return { get, requests, revoked, window, view: (name) => views.find((button) => button.dataset.view === name).click(),
     resize: () => window.emit("resize"), async select(file, drop = false) {
     if (drop) get("dropzone").emit("drop", { preventDefault() {}, dataTransfer: { files: [file] } });
     else { get("file-input").files = [file]; get("file-input").emit("change"); }
@@ -219,13 +220,111 @@ test("the edit-source label appears below the verdict without changing mask and 
   assert.equal(ui.get("result-image").src, "data:image/png;base64,source-mask");
 });
 
+test("all four class probabilities display as percentages without another softmax", async () => {
+  const ui = page();
+  await ui.select(image("sample.png"));
+  ui.requests[0].respond({ ...result("probabilities"), edit_source: {
+    label: "flux1filldev", probabilities: { ps: 0.07, flux1dev: 0.12, flux1filldev: 0.78, "non-ai": 0.03 },
+  } });
+  await tick();
+  assert.equal(ui.get("class-probabilities").hidden, false);
+  assert.equal(ui.get("probability-info").hidden, false);
+  assert.equal(ui.get("probability-tooltip").hidden, true);
+  assert.equal(ui.get("probabilities-unavailable").hidden, true);
+  for (const [label, percent] of [["ps", "7,0 %"], ["flux1dev", "12,0 %"],
+    ["flux1filldev", "78,0 %"], ["non-ai", "3,0 %"]]) {
+    assert.equal(ui.get("probability-" + label).textContent, percent);
+  }
+  ui.view("mask");
+  assert.equal(ui.get("class-probabilities").hidden, false);
+  ui.get("probability-info").emit("pointerenter");
+  assert.equal(ui.get("probability-tooltip").hidden, false);
+  await ui.select(image("second.png"));
+  assert.equal(ui.get("results").hidden, true);
+  assert.equal(ui.get("probability-tooltip").hidden, true);
+  ui.requests[1].respond(result("no-probabilities"));
+  await tick();
+  assert.equal(ui.get("results").hidden, false);
+  assert.equal(ui.get("class-probabilities").hidden, true);
+  assert.equal(ui.get("probability-info").hidden, true);
+  ui.get("clear-file").click();
+  assert.equal(ui.get("results").hidden, true);
+});
+
+test("empty classification views show unavailable probabilities instead of a fabricated distribution", async () => {
+  const ui = page();
+  await ui.select(image("empty.png"));
+  ui.requests[0].respond({ ...result("empty"), manipulated: false, area_fraction: 0,
+    edit_source: { label: "non-ai", confidence: null, probabilities: null, empty_view: true } });
+  await tick();
+  assert.equal(ui.get("results").hidden, false);
+  assert.equal(ui.get("class-probabilities").hidden, true);
+  assert.equal(ui.get("probabilities-unavailable").hidden, false);
+  assert.equal(ui.get("probability-tooltip").hidden, true);
+  ui.get("probability-toggle").click();
+  assert.equal(ui.get("probability-tooltip").hidden, false);
+});
+
+test("probability tooltip opens on hover, keyboard focus and tap and closes on leave, Escape or outside press", async () => {
+  const ui = page();
+  await ui.select(image("sample.png"));
+  ui.requests[0].respond({ ...result("tooltip"), edit_source: {
+    label: "non-ai", probabilities: { ps: 0.1, flux1dev: 0.1, flux1filldev: 0.1, "non-ai": 0.7 },
+  } });
+  await tick();
+  const trigger = ui.get("probability-toggle"), tooltip = ui.get("probability-tooltip");
+  assert.equal(tooltip.hidden, true);
+  ui.get("probability-info").emit("pointerenter");
+  assert.equal(tooltip.hidden, false);
+  assert.equal(trigger["aria-expanded"], "true");
+  ui.get("probability-info").emit("pointerleave");
+  assert.equal(tooltip.hidden, true);
+  trigger.emit("focus");
+  assert.equal(tooltip.hidden, false);
+  ui.window.emit("keydown", { key: "Escape" });
+  assert.equal(tooltip.hidden, true);
+  assert.equal(trigger["aria-expanded"], "false");
+  trigger.click();
+  assert.equal(tooltip.hidden, false);
+  ui.window.emit("pointerdown", { target: ui.get("probability-info") });
+  assert.equal(tooltip.hidden, false);
+  ui.window.emit("pointerdown", { target: ui.get("image-stage") });
+  assert.equal(tooltip.hidden, true);
+  trigger.emit("focus");
+  trigger.emit("blur");
+  assert.equal(tooltip.hidden, true);
+  trigger.click();
+  ui.get("clear-file").click();
+  assert.equal(tooltip.hidden, true);
+});
+
+test("missing or invalid probabilities do not prevent showing the verdict", async () => {
+  for (const probabilities of [undefined, null, {}, { ps: 1 },
+    { ps: "0.1", flux1dev: 0.2, flux1filldev: 0.3, "non-ai": 0.4 },
+    { ps: NaN, flux1dev: 0.2, flux1filldev: 0.3, "non-ai": 0.4 },
+    { ps: -0.1, flux1dev: 0.2, flux1filldev: 0.3, "non-ai": 0.6 },
+    { ps: 1.1, flux1dev: 0, flux1filldev: 0, "non-ai": 0 },
+    { ps: 0.1, flux1dev: 0.1, flux1filldev: 0.1, "non-ai": 0.1 }]) {
+    const ui = page();
+    await ui.select(image("sample.png"));
+    ui.requests[0].respond({ ...result("invalid"), edit_source: { label: "ps", probabilities } });
+    await tick();
+    assert.equal(ui.get("results").hidden, false);
+    assert.equal(ui.get("class-probabilities").hidden, true);
+    assert.equal(ui.get("probability-info").hidden, true);
+    assert.equal(ui.get("probabilities-unavailable").hidden, true);
+    assert.equal(ui.get("error-message").hidden, true);
+  }
+});
+
 for (const [label, area_fraction, manipulated, title, explanation] of [
   ["non-ai", 0.0999, false, "ИИ-изменения не найдены",
     "Вероятно, изображение не было изменено с помощью ИИ-инструментов"],
   ["non-ai", 0.10, false, "ИИ-изменения не найдены",
     "Вероятно, изображение не было изменено с помощью ИИ-инструментов"],
-  ["non-ai", 0.1001, true, "Найдены ИИ-изменения", "Тип изменений определить не удалось"],
-  ["flux1dev", 0.005, false, "ИИ-изменения не найдены",
+  ["non-ai", 0.1001, false, "ИИ-изменения не найдены",
+    "Вероятно, изображение не было изменено с помощью ИИ-инструментов"],
+  ["flux1dev", 0.005, true, "Найдены ИИ-изменения",
     "Вероятно, изображение было сгенерировано с помощью ИИ-инструментов"],
   ["flux1dev", 0.01, true, "Найдены ИИ-изменения",
     "Вероятно, изображение было сгенерировано с помощью ИИ-инструментов"],

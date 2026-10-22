@@ -6,6 +6,8 @@ const dropzone = $("dropzone");
 const original = $("original-image");
 const resultImage = $("result-image");
 const viewButtons = document.querySelectorAll("[data-view]");
+const probabilityInfo = $("probability-info");
+const probabilityToggle = $("probability-toggle");
 let file = null;
 let result = null;
 let busy = false;
@@ -13,6 +15,26 @@ let reading = false;
 let originalURL = null;
 let pendingRequest = null;
 let currentView = "original";
+
+function setProbabilityTooltip(open) {
+  open = open && !probabilityInfo.hidden;
+  $("probability-tooltip").hidden = !open;
+  probabilityToggle.setAttribute("aria-expanded", String(open));
+}
+
+probabilityInfo.addEventListener("pointerenter", () => setProbabilityTooltip(true));
+probabilityInfo.addEventListener("pointerleave", () => {
+  if (document.activeElement !== probabilityToggle) setProbabilityTooltip(false);
+});
+probabilityToggle.addEventListener("focus", () => setProbabilityTooltip(true));
+probabilityToggle.addEventListener("blur", () => setProbabilityTooltip(false));
+probabilityToggle.addEventListener("click", () => setProbabilityTooltip(true));
+window.addEventListener("pointerdown", (event) => {
+  if (!probabilityInfo.contains(event.target)) setProbabilityTooltip(false);
+});
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") setProbabilityTooltip(false);
+});
 
 function updateROI() {
   const frame = $("roi-frame"), caption = $("roi-caption");
@@ -125,6 +147,7 @@ $("clear-file").addEventListener("click", () => {
   original.hidden = true;
   $("toolbar").hidden = true;
   $("results").hidden = true;
+  setProbabilityTooltip(false);
   $("analyzing-state").hidden = true;
   $("empty-state").hidden = false;
   $("image-stage").setAttribute("aria-busy", "false");
@@ -159,6 +182,7 @@ async function analyzeImage() {
   const controller = new AbortController();
   pendingRequest = controller;
   $("results").hidden = true;
+  setProbabilityTooltip(false);
   $("analyzing-state").hidden = false;
   $("image-stage").setAttribute("aria-busy", "true");
   setView("original");
@@ -199,6 +223,21 @@ async function analyzeImage() {
     }
     $("edit-source").textContent = editSourceText;
     $("edit-source").hidden = !$("edit-source").textContent;
+    const probabilities = data.edit_source?.probabilities;
+    const classes = ["ps", "flux1dev", "flux1filldev", "non-ai"];
+    const hasProbabilities = !data.edit_source?.empty_view
+      && classes.every((label) => Number.isFinite(probabilities?.[label])
+        && probabilities[label] >= 0 && probabilities[label] <= 1)
+      && Math.abs(classes.reduce((sum, label) => sum + probabilities[label], 0) - 1) < 0.00001;
+    $("class-probabilities").hidden = !hasProbabilities;
+    $("probabilities-unavailable").hidden = data.edit_source?.empty_view !== true;
+    probabilityInfo.hidden = !hasProbabilities && data.edit_source?.empty_view !== true;
+    if (hasProbabilities) {
+      classes.forEach((label) => {
+        $("probability-" + label).textContent = `${(probabilities[label] * 100).toLocaleString("ru-RU", {
+          minimumFractionDigits: 1, maximumFractionDigits: 1 })} %`;
+      });
+    }
     const percent = data.area_fraction * 100;
     $("area-value").textContent = percent > 0 && percent < 0.1 ? "< 0,1 %" : `${percent.toLocaleString("ru-RU", { maximumFractionDigits: 1 })} %`;
     $("time-value").textContent = `· ${Math.round(data.inference_ms).toLocaleString("ru-RU")} мс`;

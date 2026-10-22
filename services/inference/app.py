@@ -55,8 +55,7 @@ def prediction_result(image, prediction, detector) -> dict:
     mask = prediction.mask
     selected = mask != 0
     area_fraction = float(selected.mean())
-    manipulated = area_fraction > 0.10 or (
-        area_fraction >= 0.01 and (prediction.edit_source or {}).get("label") != "non-ai")
+    manipulated = bool(selected.any()) and (prediction.edit_source or {}).get("label") != "non-ai"
     overlay = np.array(image)
     overlay[selected] = np.round(overlay[selected] * 0.5 + np.array([59, 130, 246]) * 0.5).astype(np.uint8)
     return dict(
