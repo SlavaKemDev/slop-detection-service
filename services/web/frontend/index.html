@@ -1,75 +1,327 @@
 <!doctype html>
 <html lang="ru">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f3f6fa">
-  <title>NonSlop</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%231e293b'/%3E%3Cpath d='M13 9H9v9m18 13h4v-9M23 9h8v5M9 26v5h8' fill='none' stroke='%23f3f6fa' stroke-width='3'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/style.css?v=e056c9cdeee9">
-  <script src="/app.js?v=c8f9ee00d969" defer></script>
-</head>
-<body>
-  <div class="app">
-    <header class="header">
-      <a class="brand" href="/" aria-label="NonSlop - главная">NonSlop</a>
-      <span class="header-subtitle">Поиск ИИ-изменений</span>
-    </header>
-    <main>
-      <input id="file-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
-      <section id="dropzone" class="workspace" aria-label="Проверка изображения">
-        <div id="toolbar" class="toolbar" hidden>
-          <div class="file-meta"><span id="file-name"></span><span id="dimensions"></span></div>
-          <button id="clear-file" class="button secondary" type="button">Очистить</button>
-        </div>
-        <div id="image-stage" class="image-stage">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f3f6fa" />
+    <title>NonSlop — проверка фотографии</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%231e293b'/%3E%3Cpath d='M13 9H9v9m18 13h4v-9M23 9h8v5M9 26v5h8' fill='none' stroke='%23f3f6fa' stroke-width='3'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/style.css?v=inspection1" />
+    <script src="/viewer.js?v=inspection2" defer></script>
+    <script src="/vendor/jspdf.umd.min.js?v=4.2.1" defer></script>
+    <script src="/pdf-report.js?v=1" defer></script>
+    <script src="/app.js?v=inspection2" defer></script>
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <a class="brand" href="/" aria-label="NonSlop — главная"
+          ><span class="brand-icon" aria-hidden="true">⌗</span>NonSlop</a
+        ><span class="header-subtitle">Проверка фотосвидетельств</span>
+      </header>
+      <main>
+        <input
+          id="file-input"
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          hidden
+        />
+        <section id="intro" class="intro">
+          <span class="eyebrow">Рассмотрите то, что легко упустить</span>
+          <h1>
+            Найдите следы ИИ-редактирования<br class="desktop-break" />
+            на фотографии
+          </h1>
+          <p>
+            Загрузите изображение, чтобы увидеть подозрительные области<br
+              class="desktop-break"
+            />
+            и предполагаемый способ изменения.
+          </p>
+        </section>
+        <section
+          id="dropzone"
+          class="workspace"
+          aria-label="Проверка изображения"
+        >
           <div id="empty-state" class="empty-state">
             <button id="choose-file" class="upload-area" type="button">
-              <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="23" height="23" rx="4" stroke="currentColor" stroke-width="1.4"/><circle cx="21" cy="11" r="2" stroke="currentColor" stroke-width="1.4"/><path d="m5 23 7-8 6 6 3-3 6 6" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
-              <strong>Перетащите изображение</strong>
-              <span class="upload-link">или выберите файл</span>
-              <small>JPG, PNG, WebP · до 20 МБ</small>
+              <span class="upload-icon" aria-hidden="true">↑</span
+              ><strong>Перетащите фотографию сюда</strong
+              ><span class="upload-link">Выбрать файл</span
+              ><small>JPG, PNG, WebP · до 20 МиБ · до 16 Мп</small>
+            </button>
+            <p class="privacy">Фотографии не сохраняются в истории сервиса.</p>
+          </div>
+          <div id="loaded-workspace" hidden>
+            <div class="toolbar">
+              <div class="file-meta">
+                <strong id="file-name"></strong><span id="dimensions"></span>
+              </div>
+              <button id="clear-file" class="button secondary" type="button">
+                Другое фото
+              </button>
+            </div>
+            <div class="inspection-grid">
+              <div class="image-column">
+                <div class="viewer-toolbar">
+                  <div
+                    class="view-controls"
+                    role="group"
+                    aria-label="Вид изображения"
+                  >
+                    <button
+                      type="button"
+                      data-view="original"
+                      aria-pressed="false"
+                    >
+                      Оригинал</button
+                    ><button
+                      type="button"
+                      data-view="overlay"
+                      aria-pressed="true"
+                      class="selected"
+                    >
+                      Области</button
+                    ><button
+                      type="button"
+                      data-view="mask"
+                      aria-pressed="false"
+                    >
+                      Маска
+                    </button>
+                  </div>
+                  <div class="zoom-controls" role="group" aria-label="Масштаб">
+                    <button
+                      id="zoom-out"
+                      class="icon-button"
+                      type="button"
+                      aria-label="Уменьшить"
+                    >
+                      −</button
+                    ><output id="zoom-value">100%</output
+                    ><button
+                      id="zoom-in"
+                      class="icon-button"
+                      type="button"
+                      aria-label="Увеличить"
+                    >
+                      +</button
+                    ><button
+                      id="fit-image"
+                      class="button compact"
+                      type="button"
+                    >
+                      Вписать
+                    </button>
+                  </div>
+                </div>
+                <div id="image-stage" class="image-stage" aria-busy="false">
+                  <canvas
+                    id="inspection-canvas"
+                    tabindex="0"
+                    aria-label="Просмотр фотографии. Колесо или плюс и минус — масштаб, перетаскивание или стрелки — перемещение, ноль — вписать."
+                  ></canvas>
+                  <div
+                    id="analyzing-state"
+                    class="analyzing-state"
+                    role="status"
+                    hidden
+                  >
+                    <div class="analysis-card">
+                      <span class="spinner" aria-hidden="true"></span>
+                      <div>
+                        <strong>Проверяем фотографию</strong>
+                        <p>Ищем области изменения и анализируем детали.</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div id="display-options" class="display-options" hidden>
+                  <div class="mask-settings">
+                    <label for="mask-color"
+                      >Цвет
+                      <select id="mask-color">
+                        <option value="#e600a9">Фуксия</option>
+                        <option value="#00cde8">Бирюзовый</option>
+                        <option value="#ffcf00">Жёлтый</option>
+                      </select></label
+                    >
+                    <label for="mask-style"
+                      >Вид
+                      <select id="mask-style">
+                        <option value="fill">Заливка + контур</option>
+                        <option value="contour">Только контур</option>
+                      </select></label
+                    >
+                    <label class="opacity-label"
+                      >Заливка
+                      <input
+                        id="mask-opacity"
+                        type="range"
+                        min="0"
+                        max="80"
+                        value="40"
+                      /><output id="opacity-value">40%</output></label
+                    >
+                  </div>
+                  <label class="roi-control"
+                    ><input id="show-roi" type="checkbox" checked /> Рамка
+                    детальной проверки</label
+                  >
+                </div>
+                <div id="viewer-legend" class="viewer-legend" hidden>
+                  <span id="mask-legend"
+                    ><i class="mask-swatch" aria-hidden="true"></i
+                    >Предполагаемые изменения</span
+                  ><span id="roi-legend"
+                    ><i class="roi-swatch" aria-hidden="true"></i>Участок
+                    дополнительной проверки</span
+                  >
+                </div>
+                <p class="viewer-hint">
+                  Колесо / + − — масштаб · перетащите, чтобы переместиться · 0 —
+                  вписать
+                </p>
+              </div>
+              <aside
+                id="result-panel"
+                class="result-panel"
+                aria-label="Результат проверки"
+                aria-live="polite"
+              >
+                <div id="result-placeholder">
+                  <span class="eyebrow">Анализ изображения</span>
+                  <h2>Результат появится здесь</h2>
+                  <p>
+                    Выделенные области можно будет приблизить и рассмотреть.
+                  </p>
+                </div>
+                <div id="results" hidden>
+                  <span id="verdict-badge" class="status-badge"
+                    >Результат модели</span
+                  >
+                  <h2 id="result-title"></h2>
+                  <p id="result-description" class="result-description"></p>
+                  <div class="metrics">
+                    <div>
+                      <span>Площадь выделения</span
+                      ><strong id="area-value"></strong>
+                    </div>
+                    <div>
+                      <span>Областей</span><strong id="region-count"></strong>
+                    </div>
+                  </div>
+                  <button
+                    id="focus-findings"
+                    class="button primary wide"
+                    type="button"
+                  >
+                    Показать все находки
+                  </button>
+                  <section
+                    class="region-section"
+                    aria-label="Найденные области"
+                  >
+                    <div id="regions" class="regions"></div>
+                    <p id="region-note" class="muted small" hidden></p>
+                  </section>
+                  <section class="attribution-section">
+                    <h3>Предполагаемый способ изменения</h3>
+                    <p id="edit-source" class="attribution-title"></p>
+                    <p id="attribution-note" class="muted"></p>
+                    <details id="probability-details">
+                      <summary>Оценки классификатора</summary>
+                      <p class="small muted">
+                        Для области детальной проверки. Не вероятность
+                        подлинности всей фотографии.
+                      </p>
+                      <dl
+                        id="class-probabilities"
+                        class="class-probabilities"
+                      ></dl>
+                    </details>
+                  </section>
+                  <details class="technical-details">
+                    <summary>Подробности проверки</summary>
+                    <dl id="technical-info"></dl>
+                    <p id="coverage-note" class="small muted"></p>
+                    <button id="focus-roi" type="button" class="text-button">
+                      Приблизить участок проверки
+                    </button>
+                  </details>
+                  <div class="export-actions">
+                    <button
+                      id="download-report"
+                      class="button primary wide"
+                      type="button"
+                    >
+                      Скачать PDF-отчёт</button
+                    ><a
+                      id="download-mask"
+                      class="button secondary wide"
+                      download="nonslop-mask.png"
+                      >Скачать PNG-маску</a
+                    >
+                  </div>
+                  <p class="disclaimer">
+                    Результат помогает проверке, но не удостоверяет подлинность
+                    фотографии.
+                  </p>
+                </div>
+              </aside>
+            </div>
+          </div>
+          <div
+            id="error-message"
+            class="error-message"
+            role="alert"
+            hidden
+          ></div>
+          <button
+            id="retry"
+            class="button secondary retry"
+            type="button"
+            hidden
+          >
+            Повторить проверку
+          </button>
+        </section>
+        <section id="examples" class="examples" aria-label="Учебные примеры">
+          <div class="examples-heading">
+            <h2>Попробуйте на примере</h2>
+            <span>Одна фотография до и после правки</span>
+          </div>
+          <div class="example-grid">
+            <button class="example" data-example="clean.jpg" type="button">
+              <img
+                src="/examples/clean.jpg"
+                alt="Всадники на берегу: исходная фотография"
+              /><span
+                ><strong>До правки</strong
+                ><small>Проверить исходник →</small></span
+              >
+            </button>
+            <button class="example" data-example="edited.jpg" type="button">
+              <img
+                src="/examples/edited.jpg"
+                alt="Та же фотография с изменением левой лошади"
+              /><span
+                ><strong>После правки</strong
+                ><small>Найти изменение →</small></span
+              >
             </button>
           </div>
-          <img id="original-image" class="preview-image" alt="Загруженное изображение" hidden>
-          <img id="result-image" class="preview-image" alt="Результат анализа" hidden>
-          <div id="roi-frame" class="roi-frame" aria-hidden="true" hidden></div>
-          <div id="analyzing-state" class="analyzing-state" role="status" hidden>
-            <div class="analysis-card">
-              <div class="analysis-heading">
-                <span class="analysis-icon" aria-hidden="true"><span class="spinner"></span></span>
-                <div class="analysis-copy"><span id="analysis-kicker" class="analysis-kicker">Анализ изображения</span><p id="analyzing-label">Проверяем изображение...</p></div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div id="results" class="result-bar" aria-live="polite" hidden>
-          <div class="result-summary">
-            <div class="verdict">
-              <span class="verdict-dot" aria-hidden="true"></span><h1 id="result-title"></h1>
-              <div id="probability-info" class="probability-info" hidden>
-                <button id="probability-toggle" class="probability-toggle" type="button" aria-label="Показать вероятности классов" aria-describedby="probability-tooltip" aria-expanded="false">?</button>
-                <div id="probability-tooltip" class="probability-tooltip" role="tooltip" hidden>
-                  <p class="probability-heading">Вероятности классов</p>
-                  <dl id="class-probabilities" class="class-probabilities" hidden>
-                    <div><dt>Photoshop</dt><dd id="probability-ps"></dd></div>
-                    <div><dt>Генерация ИИ</dt><dd id="probability-flux1dev"></dd></div>
-                    <div><dt>Дорисовка ИИ</dt><dd id="probability-flux1filldev"></dd></div>
-                    <div><dt>Без ИИ</dt><dd id="probability-non-ai"></dd></div>
-                  </dl>
-                  <p id="probabilities-unavailable" class="probabilities-unavailable" hidden>Вероятности недоступны: область для классификации пуста.</p>
-                </div>
-              </div>
-              <span id="area-value" class="result-detail"></span><span id="time-value" class="result-detail"></span>
-            </div>
-            <p id="edit-source" class="edit-source" hidden></p>
-          </div>
-          <div class="result-actions"><div class="view-controls" role="group" aria-label="Вид изображения"><button type="button" data-view="original" aria-pressed="false">Оригинал</button><button type="button" data-view="overlay" aria-pressed="true" class="selected">Области</button><button type="button" data-view="mask" aria-pressed="false">Маска</button></div><a id="download-mask" class="button secondary download" download="nonslop-mask.png" aria-label="Скачать маску в формате PNG"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 14v4h14v-4" stroke="currentColor" stroke-width="1.4"/></svg><span>PNG</span></a></div>
-        </div>
-        <p id="roi-caption" class="roi-caption" hidden>Область, выбранная для детальной проверки</p>
-        <p id="error-message" class="error-message" role="alert" hidden></p>
-      </section>
-    </main>
-  </div>
-</body>
+          <p class="small muted">
+            Запускается реальная модель. Эти примеры показывают работу
+            интерфейса, а не независимую оценку качества.
+          </p>
+        </section>
+        <footer>NonSlop · Инструмент проверки локальных изменений</footer>
+      </main>
+    </div>
+  </body>
 </html>

@@ -83,14 +83,14 @@ def test_worker_returns_binary_native_mask_and_overlay(worker_client):
     (1001, "ps", True),
     (5000, "ps", True),
     (0, "non-ai", False),
-    (1, "non-ai", False),
-    (99, "non-ai", False),
-    (100, "non-ai", False),
-    (101, "non-ai", False),
-    (999, "non-ai", False),
-    (1000, "non-ai", False),
-    (1001, "non-ai", False),
-    (5000, "non-ai", False),
+    (1, "non-ai", True),
+    (99, "non-ai", True),
+    (100, "non-ai", True),
+    (101, "non-ai", True),
+    (999, "non-ai", True),
+    (1000, "non-ai", True),
+    (1001, "non-ai", True),
+    (5000, "non-ai", True),
     (99, "flux1dev", True),
     (100, "flux1dev", True),
     (101, "flux1filldev", True),
@@ -148,7 +148,8 @@ def test_roi_metadata_uses_raw_coordinates_without_changing_pngs(orientation):
 
 @pytest.mark.parametrize("payload,status", [(b"not an image", 422), (b"", 422),
                                                 (image_bytes("GIF"), 415),
-                                                (b"x" * (MAX_UPLOAD + 1), 413)])
+                                                (b"x" * (MAX_UPLOAD + 1), 413)],
+                         ids=["invalid", "empty", "unsupported", "oversize"])
 def test_reject_invalid_upload(worker_client, payload, status):
     assert worker_client.post("/analyze", files={"file": ("image", payload)}).status_code == status
 
@@ -273,3 +274,28 @@ def test_gateway_forwards_mask_roi_and_edit_source_together(monkeypatch):
 def test_mode_is_not_part_of_public_api():
     parameters = gateway.app.openapi()["paths"]["/api/analyze"]["post"].get("parameters", [])
     assert not any(parameter["name"] == "mode" for parameter in parameters)
+
+
+def test_region_metadata_does_not_drop_small_or_distant_components():
+    mask = np.zeros((32, 32), dtype=bool)
+    mask[::3, ::3] = True
+    before = mask.copy()
+    meta = worker.mask_regions(mask)
+    assert meta["region_count"] == 121
+    assert len(meta["regions"]) == 50 and meta["regions_truncated"]
+    assert meta["findings_bounds"] == dict(x=0, y=0, width=31, height=31)
+    np.testing.assert_array_equal(mask, before)
+    empty = worker.mask_regions(np.zeros_like(mask))
+    assert empty["region_count"] == 0 and empty["findings_bounds"] is None
+
+
+@pytest.mark.parametrize("empty_view,status", [(True, "unavailable"), (False, "disagrees")])
+def test_classifier_does_not_suppress_segmentation(empty_view, status):
+    mask = np.zeros((24, 40), dtype=np.uint8)
+    mask[1, 1] = 255
+    prediction = SimpleNamespace(mask=mask, inference_ms=1, roi=None,
+                                 edit_source=dict(label="non-ai", empty_view=empty_view))
+    body = worker.prediction_result(Image.new("RGB", (40, 24)), prediction, Detector())
+    assert body["manipulated"] is True
+    assert body["attribution_status"] == status
+    assert body["regions"] == [dict(x=1, y=1, width=1, height=1, pixels=1)]

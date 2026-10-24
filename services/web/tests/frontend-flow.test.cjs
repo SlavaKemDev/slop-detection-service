@@ -3,404 +3,358 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { runInNewContext } = require("node:vm");
-
+const N = require("../frontend/viewer.js");
 const html = readFileSync(join(__dirname, "../frontend/index.html"), "utf8");
 const script = readFileSync(join(__dirname, "../frontend/app.js"), "utf8");
 const tick = () => new Promise(setImmediate);
 const image = (name) => new File(["image"], name, { type: "image/png" });
-const result = (name) => ({ manipulated: true, area_fraction: 0.5, inference_ms: 10,
-  mask_base64: `${name}-mask`, overlay_base64: `${name}-overlay`, width: 20, height: 10 });
-
+const result = (name) => ({
+  manipulated: true,
+  area_fraction: 0.5,
+  inference_ms: 10,
+  mask_base64: name,
+  width: 20,
+  height: 10,
+  region_count: 1,
+  findings_bounds: { x: 2, y: 1, width: 8, height: 6 },
+});
 function element(tag = "") {
-  const listeners = {};
-  const classes = new Set();
+  const listeners = {},
+    classes = new Set();
   return {
-    hidden: /\bhidden\b/.test(tag), disabled: false, dataset: {}, style: {},
-    complete: true, naturalWidth: 20, naturalHeight: 10,
-    rect: { left: 36, top: 60, width: 200, height: 100 },
-    getBoundingClientRect() { return this.rect; },
-    classList: { add: (...names) => names.forEach((name) => classes.add(name)),
-      remove: (...names) => names.forEach((name) => classes.delete(name)),
-      toggle: (name, active) => active ? classes.add(name) : classes.delete(name) },
-    addEventListener(type, callback) { (listeners[type] ??= []).push(callback); },
-    emit(type, event = {}) { for (const callback of listeners[type] ?? []) callback(event); },
-    click() { if (!this.disabled) this.emit("click"); },
-    contains(target) { return target === this; },
-    setAttribute(name, value) { this[name] = value; },
-    removeAttribute(name) { delete this[name]; },
+    hidden: /\bhidden\b/.test(tag),
+    disabled: false,
+    dataset: {},
+    style: {},
+    textContent: "",
+    children: [],
+    classList: {
+      add: (...ns) => ns.forEach((n) => classes.add(n)),
+      remove: (...ns) => ns.forEach((n) => classes.delete(n)),
+      toggle: (n, b) => (b ? classes.add(n) : classes.delete(n)),
+    },
+    addEventListener(t, cb) {
+      (listeners[t] ??= []).push(cb);
+    },
+    emit(t, e = {}) {
+      for (const cb of listeners[t] ?? []) cb(e);
+    },
+    click() {
+      if (!this.disabled) this.emit("click");
+    },
+    contains(t) {
+      return t === this;
+    },
+    setAttribute(k, v) {
+      this[k] = v;
+    },
+    removeAttribute(k) {
+      delete this[k];
+    },
+    append(...items) {
+      this.children.push(...items);
+    },
+    replaceChildren(...items) {
+      this.children = items;
+    },
+    querySelectorAll() {
+      return this.children;
+    },
   };
 }
-
 function page(corrupt = false) {
-  const nodes = new Map([...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)]
-    .map(([tag, id]) => [id, element(tag)]));
-  const views = [...html.matchAll(/data-view="([^"]+)"/g)]
-    .map(([, view]) => Object.assign(element(), { dataset: { view } }));
-  const requests = [], revoked = [];
-  const get = (id) => nodes.get(id);
-  const window = element();
-  get("image-stage").rect = { left: 20, top: 44, width: 232, height: 132 };
+  const nodes = new Map(
+    [...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)].map(([tag, id]) => [
+      id,
+      element(tag),
+    ]),
+  );
+  const views = ["original", "overlay", "mask"].map((view) =>
+    Object.assign(element(), { dataset: { view } }),
+  );
+  const requests = [],
+    revoked = [],
+    timers = new Map();
+  let timerId = 0,
+    viewer;
+  class MockViewer {
+    constructor() {
+      viewer = this;
+    }
+    setImage(i) {
+      this.image = i;
+    }
+    setMask(m, r) {
+      this.mask = m;
+      this.roi = r;
+    }
+    clear() {
+      this.image = this.mask = null;
+    }
+    draw() {}
+    fit() {}
+    zoom() {}
+    focus(b) {
+      this.focused = b;
+    }
+    tint() {}
+  }
+  const get = (id) => nodes.get(id),
+    window = Object.assign(element(), {
+      NonSlop: { ...N, Viewer: MockViewer },
+    });
   runInNewContext(script, {
-    document: { getElementById: get, querySelectorAll: () => views }, window,
-    AbortController, FormData,
-    localStorage: { getItem() { throw new Error("mode preferences must not be read"); } },
-    URL: { createObjectURL: (file) => `blob:${file.name}`, revokeObjectURL: (url) => revoked.push(url) },
-    Image: class {
-      naturalWidth = 20; naturalHeight = 10;
-      decode() { return corrupt ? Promise.reject(new Error("corrupt")) : Promise.resolve(); }
+    document: {
+      getElementById: get,
+      querySelectorAll: (s) => (s === "[data-view]" ? views : []),
+      createElement: () => element(),
     },
-    fetch: (url, options) => new Promise((resolve, reject) => requests.push({ url, ...options,
-      respond: (data, ok = true) => resolve({ ok, json: async () => data }), reject })),
+    window,
+    AbortController,
+    FormData,
+    File,
+    Blob,
+    setTimeout(cb) {
+      timers.set(++timerId, cb);
+      return timerId;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    URL: {
+      createObjectURL: (f) => "blob:" + f.name,
+      revokeObjectURL: (u) => revoked.push(u),
+    },
+    Image: class {
+      naturalWidth = 20;
+      naturalHeight = 10;
+      decode() {
+        return corrupt
+          ? Promise.reject(new Error("corrupt"))
+          : Promise.resolve();
+      }
+    },
+    fetch: (url, options) =>
+      new Promise((resolve, reject) =>
+        requests.push({
+          url,
+          ...options,
+          respond: (data, ok = true) => resolve({ ok, json: async () => data }),
+          reject,
+        }),
+      ),
   });
-  return { get, requests, revoked, window, view: (name) => views.find((button) => button.dataset.view === name).click(),
-    resize: () => window.emit("resize"), async select(file, drop = false) {
-    if (drop) get("dropzone").emit("drop", { preventDefault() {}, dataTransfer: { files: [file] } });
-    else { get("file-input").files = [file]; get("file-input").emit("change"); }
-    await tick();
-  } };
+  return {
+    get,
+    requests,
+    revoked,
+    timers,
+    viewer,
+    views,
+    async select(f, drop = false) {
+      if (drop)
+        get("dropzone").emit("drop", {
+          preventDefault() {},
+          dataTransfer: { files: [f] },
+        });
+      else {
+        get("file-input").files = [f];
+        get("file-input").emit("change");
+      }
+      await tick();
+    },
+  };
 }
-
-for (const drop of [false, true]) {
-  test(`${drop ? "drop" : "file input"} starts one analysis with the selected file`, async () => {
-    const ui = page(), file = image("sample.png");
-    await ui.select(file, drop);
+for (const drop of [false, true])
+  test("input starts one real request: drop=" + drop, async () => {
+    const ui = page(),
+      f = image("sample.png");
+    await ui.select(f, drop);
     assert.equal(ui.requests.length, 1);
     assert.equal(ui.requests[0].url, "/api/analyze");
-    assert.equal(ui.requests[0].method, "POST");
-    assert.equal(ui.requests[0].body.get("file"), file);
+    assert.equal(ui.requests[0].body.get("file"), f);
     assert.equal(ui.get("analyzing-state").hidden, false);
+    ui.get("clear-file").click();
   });
-}
-
-test("clear resets the workspace and an old response cannot replace a new analysis", async () => {
+test("cancel and stale response cannot overwrite the next file", async () => {
   const ui = page();
   await ui.select(image("first.png"));
   ui.get("clear-file").click();
   assert.equal(ui.requests[0].signal.aborted, true);
-  assert.equal(ui.get("empty-state").hidden, false);
-  for (const id of ["toolbar", "results", "analyzing-state", "original-image", "result-image"])
-    assert.equal(ui.get(id).hidden, true, id);
-  assert.equal(ui.get("original-image").src, undefined);
-  assert.equal(ui.get("download-mask").href, undefined);
-  assert.equal(ui.get("file-input").disabled, false);
-  assert.deepEqual(ui.revoked, ["blob:first.png"]);
+  assert.equal(ui.get("loaded-workspace").hidden, true);
   await ui.select(image("second.png"));
-  assert.equal(ui.requests.length, 2);
   ui.requests[0].respond(result("old"));
   await tick();
-  assert.equal(ui.get("original-image").src, "blob:second.png");
   assert.equal(ui.get("results").hidden, true);
-  assert.equal(ui.get("analyzing-state").hidden, false);
   ui.requests[1].respond(result("new"));
   await tick();
-  assert.equal(ui.get("result-image").src, "data:image/png;base64,new-overlay");
+  assert.equal(ui.get("results").hidden, false);
+  assert.equal(ui.get("download-mask").href, "data:image/png;base64,new");
   assert.equal(ui.get("download-mask").download, "second-nonslop-mask.png");
   ui.get("clear-file").click();
-  assert.equal(ui.get("results").hidden, true);
-  assert.equal(ui.get("result-image").src, undefined);
   assert.equal(ui.get("download-mask").href, undefined);
   assert.deepEqual(ui.revoked, ["blob:first.png", "blob:second.png"]);
 });
-
-test("a corrupt image shows an error without starting analysis", async () => {
+test("corrupt file does not trigger inference", async () => {
   const ui = page(true);
-  await ui.select(image("broken.png"));
+  await ui.select(image("bad.png"));
   assert.equal(ui.requests.length, 0);
   assert.equal(ui.get("error-message").hidden, false);
-  assert.equal(ui.get("empty-state").hidden, false);
   assert.equal(ui.get("file-input").disabled, false);
-  assert.deepEqual(ui.revoked, ["blob:broken.png"]);
 });
-
-
-test("ROI follows the rendered image bounds and is hidden on the mask view", async () => {
+test("error releases controls and retry submits same file", async () => {
   const ui = page();
-  await ui.select(image("sample.png"));
-  assert.equal(ui.get("roi-frame").hidden, true);
-  ui.requests[0].respond({ ...result("roi"), roi: { x: 2, y: 1, width: 8, height: 6 } });
+  await ui.select(image("a.png"));
+  ui.requests[0].respond({ detail: "Busy" }, false);
   await tick();
-  assert.equal(ui.get("roi-frame").hidden, false);
-  assert.equal(ui.get("roi-caption").hidden, false);
-  assert.deepEqual(ui.get("roi-frame").style, { left: "36px", top: "26px", width: "80px", height: "60px" });
-  const download = ui.get("download-mask").href;
-  ui.view("mask");
-  assert.equal(ui.get("roi-frame").hidden, true);
-  assert.equal(ui.get("roi-caption").hidden, true);
-  ui.view("original");
-  assert.equal(ui.get("roi-frame").hidden, false);
-  ui.view("overlay");
-  assert.equal(ui.get("roi-frame").hidden, false);
-  assert.equal(ui.get("download-mask").href, download);
-  ui.get("result-image").rect = { left: 84, top: 76, width: 100, height: 50 };
-  ui.resize();
-  assert.deepEqual(ui.get("roi-frame").style, { left: "74px", top: "37px", width: "40px", height: "30px" });
-});
-
-test("ROI waits for the normalized image to load and stays hidden after clearing", async () => {
-  const ui = page();
-  await ui.select(image("rotated.png"));
-  ui.get("result-image").complete = false;
-  ui.requests[0].respond({ ...result("rotated"), original_base64: "normalized", roi: { x: 0, y: 0, width: 20, height: 10 } });
-  await tick();
-  assert.equal(ui.get("roi-frame").hidden, true);
-  ui.get("result-image").complete = true;
-  ui.get("result-image").emit("load");
-  assert.equal(ui.get("roi-frame").hidden, false);
-  ui.get("original-image").naturalWidth = 10;
-  ui.get("original-image").naturalHeight = 20;
-  ui.view("original");
-  assert.equal(ui.get("original-image").src, "data:image/png;base64,normalized");
-  assert.equal(ui.get("roi-frame").hidden, true);
-  ui.get("original-image").naturalWidth = 20;
-  ui.get("original-image").naturalHeight = 10;
-  ui.get("original-image").emit("load");
-  assert.equal(ui.get("roi-frame").hidden, false);
+  assert.equal(ui.get("retry").hidden, false);
+  assert.equal(ui.get("error-message").textContent, "Busy");
+  ui.get("retry").click();
+  assert.equal(ui.requests.length, 2);
   ui.get("clear-file").click();
-  ui.get("original-image").emit("load");
-  ui.resize();
-  assert.equal(ui.get("roi-frame").hidden, true);
-  assert.equal(ui.get("roi-caption").hidden, true);
 });
-
-test("missing or malformed ROI does not prevent showing a valid analysis", async () => {
-  for (const roi of [undefined, null, "invalid", {}, { x: -1, y: 0, width: 5, height: 5 },
-    { x: 0, y: 0, width: 21, height: 10 }, { x: 0, y: 0, width: 5, height: 0 },
-    { x: "0", y: 0, width: 5, height: 5 }, { x: 0, y: 0.5, width: 5, height: 5 },
-    { x: NaN, y: 0, width: 5, height: 5 }]) {
-    const ui = page();
-    await ui.select(image("sample.png"));
-    ui.requests[0].respond({ ...result("invalid-roi"), roi });
-    await tick();
-    assert.equal(ui.get("results").hidden, false);
-    assert.equal(ui.get("error-message").hidden, true);
-    assert.equal(ui.get("roi-frame").hidden, true);
-    assert.equal(ui.get("roi-caption").hidden, true);
-  }
-});
-
-test("selecting another image hides the old ROI during analysis and after an error", async () => {
+test("invalid response never reveals downloads", async () => {
   const ui = page();
-  await ui.select(image("first.png"));
-  ui.requests[0].respond({ ...result("first"), roi: { x: 2, y: 1, width: 8, height: 6 } });
+  await ui.select(image("a.png"));
+  ui.requests[0].respond({ ...result("x"), width: -1 });
   await tick();
-  assert.equal(ui.get("roi-frame").hidden, false);
-  await ui.select(image("second.png"));
-  assert.equal(ui.get("roi-frame").hidden, true);
-  assert.equal(ui.get("roi-caption").hidden, true);
-  assert.equal(ui.get("analyzing-state").hidden, false);
-  ui.requests[1].respond({ detail: "Сервис занят. Попробуйте ещё раз." }, false);
-  await tick();
-  assert.equal(ui.get("error-message").textContent, "Сервис занят. Попробуйте ещё раз.");
-  assert.equal(ui.get("analyzing-state").hidden, true);
-  assert.equal(ui.get("file-input").disabled, false);
-  ui.get("original-image").emit("load");
-  assert.equal(ui.get("roi-frame").hidden, true);
-  assert.equal(ui.get("roi-caption").hidden, true);
-});
-
-test("the header has the search subtitle and no analysis mode controls", () => {
-  assert.match(html, /Поиск ИИ-изменений/);
-  assert.doesNotMatch(html, /data-mode=|mode-normal|mode-advanced|tile-progress/);
-});
-
-test("the edit-source label appears below the verdict without changing mask and ROI", async () => {
-  const ui = page();
-  await ui.select(image("sample.png"));
-  ui.requests[0].respond({ ...result("source"),
-    edit_source: { label: "flux1filldev", class_id: 2, confidence: 0.91 },
-    roi: { x: 2, y: 1, width: 8, height: 6 } });
-  await tick();
-  assert.equal(ui.get("edit-source").textContent,
-    "Вероятно, исходное изображение было изменено с помощью ИИ-инструментов");
-  assert.equal(ui.get("edit-source").hidden, false);
-  assert.equal(ui.get("roi-frame").hidden, false);
-  assert.equal(ui.get("result-image").src, "data:image/png;base64,source-overlay");
-  ui.view("mask");
-  assert.equal(ui.get("edit-source").hidden, false);
-  assert.equal(ui.get("result-image").src, "data:image/png;base64,source-mask");
-});
-
-test("all four class probabilities display as percentages without another softmax", async () => {
-  const ui = page();
-  await ui.select(image("sample.png"));
-  ui.requests[0].respond({ ...result("probabilities"), edit_source: {
-    label: "flux1filldev", probabilities: { ps: 0.07, flux1dev: 0.12, flux1filldev: 0.78, "non-ai": 0.03 },
-  } });
-  await tick();
-  assert.equal(ui.get("class-probabilities").hidden, false);
-  assert.equal(ui.get("probability-info").hidden, false);
-  assert.equal(ui.get("probability-tooltip").hidden, true);
-  assert.equal(ui.get("probabilities-unavailable").hidden, true);
-  for (const [label, percent] of [["ps", "7,0 %"], ["flux1dev", "12,0 %"],
-    ["flux1filldev", "78,0 %"], ["non-ai", "3,0 %"]]) {
-    assert.equal(ui.get("probability-" + label).textContent, percent);
-  }
-  ui.view("mask");
-  assert.equal(ui.get("class-probabilities").hidden, false);
-  ui.get("probability-info").emit("pointerenter");
-  assert.equal(ui.get("probability-tooltip").hidden, false);
-  await ui.select(image("second.png"));
   assert.equal(ui.get("results").hidden, true);
-  assert.equal(ui.get("probability-tooltip").hidden, true);
-  ui.requests[1].respond(result("no-probabilities"));
-  await tick();
-  assert.equal(ui.get("results").hidden, false);
-  assert.equal(ui.get("class-probabilities").hidden, true);
-  assert.equal(ui.get("probability-info").hidden, true);
-  ui.get("clear-file").click();
-  assert.equal(ui.get("results").hidden, true);
+  assert.equal(ui.get("download-mask").href, undefined);
 });
-
-test("empty classification views show unavailable probabilities instead of a fabricated distribution", async () => {
+test("busy upload ignores another input", async () => {
   const ui = page();
-  await ui.select(image("empty.png"));
-  ui.requests[0].respond({ ...result("empty"), manipulated: false, area_fraction: 0,
-    edit_source: { label: "non-ai", confidence: null, probabilities: null, empty_view: true } });
-  await tick();
-  assert.equal(ui.get("results").hidden, false);
-  assert.equal(ui.get("class-probabilities").hidden, true);
-  assert.equal(ui.get("probabilities-unavailable").hidden, false);
-  assert.equal(ui.get("probability-tooltip").hidden, true);
-  ui.get("probability-toggle").click();
-  assert.equal(ui.get("probability-tooltip").hidden, false);
-});
-
-test("probability tooltip opens on hover, keyboard focus and tap and closes on leave, Escape or outside press", async () => {
-  const ui = page();
-  await ui.select(image("sample.png"));
-  ui.requests[0].respond({ ...result("tooltip"), edit_source: {
-    label: "non-ai", probabilities: { ps: 0.1, flux1dev: 0.1, flux1filldev: 0.1, "non-ai": 0.7 },
-  } });
-  await tick();
-  const trigger = ui.get("probability-toggle"), tooltip = ui.get("probability-tooltip");
-  assert.equal(tooltip.hidden, true);
-  ui.get("probability-info").emit("pointerenter");
-  assert.equal(tooltip.hidden, false);
-  assert.equal(trigger["aria-expanded"], "true");
-  ui.get("probability-info").emit("pointerleave");
-  assert.equal(tooltip.hidden, true);
-  trigger.emit("focus");
-  assert.equal(tooltip.hidden, false);
-  ui.window.emit("keydown", { key: "Escape" });
-  assert.equal(tooltip.hidden, true);
-  assert.equal(trigger["aria-expanded"], "false");
-  trigger.click();
-  assert.equal(tooltip.hidden, false);
-  ui.window.emit("pointerdown", { target: ui.get("probability-info") });
-  assert.equal(tooltip.hidden, false);
-  ui.window.emit("pointerdown", { target: ui.get("image-stage") });
-  assert.equal(tooltip.hidden, true);
-  trigger.emit("focus");
-  trigger.emit("blur");
-  assert.equal(tooltip.hidden, true);
-  trigger.click();
+  await ui.select(image("a.png"));
+  await ui.select(image("b.png"));
+  assert.equal(ui.requests.length, 1);
   ui.get("clear-file").click();
-  assert.equal(tooltip.hidden, true);
 });
-
-test("missing or invalid probabilities do not prevent showing the verdict", async () => {
-  for (const probabilities of [undefined, null, {}, { ps: 1 },
-    { ps: "0.1", flux1dev: 0.2, flux1filldev: 0.3, "non-ai": 0.4 },
-    { ps: NaN, flux1dev: 0.2, flux1filldev: 0.3, "non-ai": 0.4 },
-    { ps: -0.1, flux1dev: 0.2, flux1filldev: 0.3, "non-ai": 0.6 },
-    { ps: 1.1, flux1dev: 0, flux1filldev: 0, "non-ai": 0 },
-    { ps: 0.1, flux1dev: 0.1, flux1filldev: 0.1, "non-ai": 0.1 }]) {
-    const ui = page();
-    await ui.select(image("sample.png"));
-    ui.requests[0].respond({ ...result("invalid"), edit_source: { label: "ps", probabilities } });
-    await tick();
-    assert.equal(ui.get("results").hidden, false);
-    assert.equal(ui.get("class-probabilities").hidden, true);
-    assert.equal(ui.get("probability-info").hidden, true);
-    assert.equal(ui.get("probabilities-unavailable").hidden, true);
-    assert.equal(ui.get("error-message").hidden, true);
-  }
+test("ROI and views never change mask download; focus uses result bounds", async () => {
+  const ui = page();
+  await ui.select(image("a.png"));
+  const r = result("raw");
+  ui.requests[0].respond({ ...r, roi: r.findings_bounds });
+  await tick();
+  const href = ui.get("download-mask").href;
+  ui.views[2].click();
+  assert.equal(ui.get("show-roi").disabled, true);
+  ui.get("focus-findings").click();
+  assert.deepEqual(ui.viewer.focused, r.findings_bounds);
+  assert.equal(ui.get("download-mask").href, href);
 });
-
-for (const [label, area_fraction, manipulated, title, explanation] of [
-  ["non-ai", 0.0999, false, "ИИ-изменения не найдены",
-    "Вероятно, изображение не было изменено с помощью ИИ-инструментов"],
-  ["non-ai", 0.10, false, "ИИ-изменения не найдены",
-    "Вероятно, изображение не было изменено с помощью ИИ-инструментов"],
-  ["non-ai", 0.1001, false, "ИИ-изменения не найдены",
-    "Вероятно, изображение не было изменено с помощью ИИ-инструментов"],
-  ["flux1dev", 0.005, true, "Найдены ИИ-изменения",
-    "Вероятно, изображение было сгенерировано с помощью ИИ-инструментов"],
-  ["flux1dev", 0.01, true, "Найдены ИИ-изменения",
-    "Вероятно, изображение было сгенерировано с помощью ИИ-инструментов"],
-]) {
-  test(`the API verdict for ${label} at mask fraction ${area_fraction} displays its expected explanation`, async () => {
-    const ui = page();
-    await ui.select(image("sample.png"));
-    ui.requests[0].respond({ ...result("verdict"), manipulated, area_fraction,
-      edit_source: { label } });
-    await tick();
-    assert.equal(ui.get("result-title").textContent, title);
-    assert.equal(ui.get("edit-source").textContent, explanation);
-    assert.equal(ui.get("edit-source").hidden, false);
-    assert.equal(ui.get("result-image").src, "data:image/png;base64,verdict-overlay");
-    ui.view("mask");
-    assert.equal(ui.get("result-image").src, "data:image/png;base64,verdict-mask");
+test("non-ai cannot hide a nonempty mask", () => {
+  const s = N.summary({
+    area_fraction: 0.1,
+    manipulated: false,
+    edit_source: { label: "non-ai" },
   });
-}
-
-for (const [label, text] of [
-  ["ps", "Вероятно, изображение было изменено в Photoshop или аналогичной программе"],
-  ["flux1dev", "Вероятно, изображение было сгенерировано с помощью ИИ-инструментов"],
-  ["flux1filldev", "Вероятно, исходное изображение было изменено с помощью ИИ-инструментов"],
-  ["non-ai", "Вероятно, изображение не было изменено с помощью ИИ-инструментов"],
-]) {
-  test(`edit-source class ${label} displays its explanation`, async () => {
-    const ui = page();
-    await ui.select(image("sample.png"));
-    ui.requests[0].respond({ ...result("source"), manipulated: label !== "non-ai",
-      area_fraction: 0.10, edit_source: { label } });
-    await tick();
-    assert.equal(ui.get("edit-source").textContent, text);
-    assert.equal(ui.get("edit-source").hidden, false);
+  assert.equal(s.positive, true);
+  assert.equal(s.disagreement, true);
+});
+test("empty classifier view is unavailable, not authentic", () => {
+  const s = N.summary({
+    area_fraction: 0.1,
+    edit_source: { label: "non-ai", empty_view: true },
   });
-}
-
-test("an absent, malformed or unknown edit-source label shows the fallback explanation", async () => {
-  for (const edit_source of [undefined, null, {}, { label: null }, { label: 2 }, { label: "  " },
-    { label: "Nano Banana" }]) {
-    const ui = page();
-    await ui.select(image("sample.png"));
-    ui.requests[0].respond({ ...result("source"), edit_source });
-    await tick();
-    assert.equal(ui.get("results").hidden, false);
-    assert.equal(ui.get("edit-source").hidden, false);
-    assert.equal(ui.get("edit-source").textContent, "Не удалось определить источник изменений");
-    assert.equal(ui.get("error-message").hidden, true);
+  assert.equal(s.attribution, "Не удалось определить");
+  assert.equal(s.probabilities, null);
+});
+test("empty mask explains that attribution is not applicable", () => {
+  for (const source of [
+    null,
+    { label: "non-ai", empty_view: true },
+    {
+      label: "ps",
+      probabilities: { ps: 1, flux1dev: 0, flux1filldev: 0, "non-ai": 0 },
+    },
+  ]) {
+    const s = N.summary({ area_fraction: 0, edit_source: source });
+    assert.equal(s.attribution, "Способ изменения не определяется");
+    assert.equal(s.note, "Модель не выделила подозрительных областей.");
+    assert.equal(s.probabilities, null);
+    assert.equal(s.disagreement, false);
   }
 });
-
-test("source results are hidden during another analysis and after clearing", async () => {
-  const ui = page();
-  await ui.select(image("first.png"));
-  ui.requests[0].respond({ ...result("first"), edit_source: { label: "ps" } });
-  await tick();
-  assert.equal(ui.get("results").hidden, false);
-  await ui.select(image("second.png"));
-  assert.equal(ui.get("results").hidden, true);
-  ui.requests[1].respond(result("second"));
-  await tick();
-  assert.equal(ui.get("edit-source").hidden, false);
-  assert.equal(ui.get("edit-source").textContent, "Не удалось определить источник изменений");
-  ui.get("clear-file").click();
-  assert.equal(ui.get("results").hidden, true);
+test("probabilities need all four finite normalized values", () => {
+  assert.equal(
+    N.validProbabilities({
+      ps: 0.1,
+      flux1dev: 0.2,
+      flux1filldev: 0.3,
+      "non-ai": 0.4,
+    }),
+    true,
+  );
+  for (const p of [
+    null,
+    {},
+    { ps: NaN },
+    { ps: 1, flux1dev: 1, flux1filldev: 0, "non-ai": 0 },
+  ])
+    assert.equal(N.validProbabilities(p), false);
 });
-
-test("incomplete and network failures release the loading state", async () => {
-  for (const networkFailure of [false, true]) {
-    const ui = page();
-    await ui.select(image("sample.png"));
-    if (networkFailure) ui.requests[0].reject(new Error("network unavailable"));
-    else ui.requests[0].respond({ manipulated: true });
-    await tick();
-    assert.equal(ui.get("error-message").hidden, false);
-    assert.equal(ui.get("analyzing-state").hidden, true);
-    assert.equal(ui.get("file-input").disabled, false);
-    assert.equal(ui.get("results").hidden, true);
+test("camera fit and focus preserve native bounds and clamp zoom", () => {
+  const c = new N.Camera();
+  Object.assign(c, { width: 800, height: 600, iw: 1024, ih: 680 });
+  c.fit();
+  const original = c.scale;
+  c.focus({ x: 400, y: 250, width: 30, height: 20 });
+  assert.ok(c.scale > original);
+  c.zoom(100);
+  assert.equal(c.scale, 8);
+  c.zoom(0.00001);
+  assert.equal(c.scale, original);
+  assert.equal(
+    N.validBox({ x: 1020, y: 0, width: 20, height: 1 }, 1024, 680),
+    false,
+  );
+});
+test("PDF export embeds images and Cyrillic font with no external requests", async () => {
+  const calls = [],
+    requests = [];
+  class PDF {
+    constructor() {
+      return new Proxy(this, {
+        get: (obj, key) =>
+          key === "splitTextToSize"
+            ? (s) => [s]
+            : key === "output"
+              ? () => new Blob(["%PDF-1.3"], { type: "application/pdf" })
+              : (...args) => calls.push([key, ...args]),
+      });
+    }
   }
+  const window = { NonSlop: N, jspdf: { jsPDF: PDF } };
+  runInNewContext(
+    readFileSync(join(__dirname, "../frontend/pdf-report.js"), "utf8"),
+    {
+      window,
+      Uint8Array,
+      btoa,
+      fetch: async (url) => {
+        requests.push(url);
+        return {
+          ok: true,
+          arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+        };
+      },
+    },
+  );
+  const blob = await window.NonSlopPDF.create(
+    {
+      ...result("x"),
+      model: "<script>bad()</script>",
+      checkpoint_sha256: { A: "abc" },
+    },
+    "photo.png",
+    "original-png",
+    "overlay-png",
+    "now",
+    { opacity: 0.4 },
+  );
+  assert.equal(blob.type, "application/pdf");
+  assert.deepEqual(requests, ["/vendor/DejaVuSans.ttf"]);
+  assert.equal(calls.filter((c) => c[0] === "addPage").length, 1);
+  assert.equal(calls.filter((c) => c[0] === "addImage").length, 2);
+  assert.ok(calls.some((c) => c[0] === "addFont" && c[1] === "DejaVuSans.ttf"));
+  assert.ok(JSON.stringify(calls).includes("abc"));
 });

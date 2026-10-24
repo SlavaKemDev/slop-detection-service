@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import numpy as np
+import cv2
 from fastapi import FastAPI, HTTPException, UploadFile
 from PIL import Image, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
@@ -51,17 +52,43 @@ def acquire_model(lock):
                             headers={"Retry-After": "2"})
 
 
+def mask_regions(selected: np.ndarray) -> dict:
+    """Navigation metadata only: preserve every predicted pixel in the actual mask."""
+    count, _, stats, _ = cv2.connectedComponentsWithStats(selected.astype(np.uint8), connectivity=8)
+    components = stats[1:]
+    regions = []
+    for index in np.argsort(-components[:, cv2.CC_STAT_AREA], kind="stable")[:50]:
+        x, y, width, height, pixels = map(int, components[index])
+        regions.append(dict(x=x, y=y, width=width, height=height, pixels=pixels))
+    ys, xs = np.nonzero(selected)
+    bounds = (dict(x=int(xs.min()), y=int(ys.min()), width=int(xs.max()-xs.min()+1),
+                   height=int(ys.max()-ys.min()+1)) if xs.size else None)
+    return dict(regions=regions, region_count=count-1, findings_bounds=bounds,
+                regions_truncated=count-1 > len(regions))
+
+
 def prediction_result(image, prediction, detector) -> dict:
     mask = prediction.mask
     selected = mask != 0
     area_fraction = float(selected.mean())
-    manipulated = bool(selected.any()) and (prediction.edit_source or {}).get("label") != "non-ai"
+    # Localization and optional attribution answer different questions. The classifier
+    # must never hide the mask, especially when it received no usable B-ROI pixels.
+    manipulated = bool(selected.any())
+    attribution = prediction.edit_source or {}
+    attribution_status = ("unavailable" if not attribution or attribution.get("empty_view")
+                          else "disagrees" if manipulated and attribution.get("label") == "non-ai"
+                          else "estimated" if attribution.get("label") in {"ps", "flux1dev", "flux1filldev", "non-ai"}
+                          else "unavailable")
     overlay = np.array(image)
     overlay[selected] = np.round(overlay[selected] * 0.5 + np.array([59, 130, 246]) * 0.5).astype(np.uint8)
     return dict(
         manipulated=manipulated, area_fraction=area_fraction,
         width=image.width, height=image.height, inference_ms=round(prediction.inference_ms, 1),
         device=detector.device, model=detector.model_name, edit_source=prediction.edit_source,
+        attribution_status=attribution_status,
+        edit_source_model=getattr(detector, "edit_source_model_name", None),
+        checkpoint_sha256=getattr(detector, "checkpoint_sha256", None),
+        **mask_regions(selected),
         roi=(dict(zip(("x", "y", "width", "height"), prediction.roi))
              if prediction.roi is not None else None),
         mask_base64=png_base64(Image.fromarray(mask)),
