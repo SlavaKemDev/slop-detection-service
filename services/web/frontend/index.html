@@ -9,11 +9,11 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%231e293b'/%3E%3Cpath d='M13 9H9v9m18 13h4v-9M23 9h8v5M9 26v5h8' fill='none' stroke='%23f3f6fa' stroke-width='3'/%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="/style.css?v=inspection12" />
+    <link rel="stylesheet" href="/style.css?v=inspection13" />
     <script src="/viewer.js?v=inspection5" defer></script>
     <script src="/vendor/jspdf.umd.min.js?v=4.2.1" defer></script>
     <script src="/pdf-report.js?v=1" defer></script>
-    <script src="/app.js?v=inspection8" defer></script>
+    <script src="/app.js?v=inspection10" defer></script>
   </head>
   <body>
     <div class="app">
@@ -55,7 +55,7 @@
               </svg>
               <strong>Перетащите фотографию сюда</strong>
               <span class="upload-link">Выбрать файл</span>
-              <small>JPG, PNG, WebP · до 20 МиБ · до 16 Мп</small>
+              <small>JPG, PNG, WebP · до 20 МиБ · до 24 Мп</small>
             </button>
           </div>
           <div id="loaded-workspace" hidden>
@@ -167,17 +167,15 @@
                       /><output id="opacity-value">40%</output></label
                     >
                   </div>
-                  <label class="roi-control">
-                    <input id="show-roi" type="checkbox" checked /> Область детальной проверки
-                  </label>
                 </div>
                 <div id="viewer-legend" class="viewer-legend" hidden>
                   <span id="mask-legend"
                     ><i class="mask-swatch" aria-hidden="true"></i
                     >Предполагаемые изменения</span
-                  ><span id="roi-legend"
-                    ><i class="roi-swatch" aria-hidden="true"></i>Область детальной проверки</span
                   >
+                  <button id="roi-legend" type="button" aria-pressed="true">
+                    <i class="roi-swatch" aria-hidden="true"></i><span>Область детальной проверки</span>
+                  </button>
                 </div>
               </div>
               <aside

@@ -358,17 +358,6 @@ details[open] > summary {
 .opacity-label output {
   min-width: 30px;
 }
-.roi-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.roi-control input {
-  margin: 0;
-  accent-color: #b58a17;
-}
 .viewer-legend {
   display: flex;
   flex-wrap: wrap;
@@ -377,10 +366,22 @@ details[open] > summary {
   font-size: 12px;
   color: var(--muted);
 }
-.viewer-legend > span {
+.viewer-legend > span,
+.viewer-legend > button {
   display: flex;
   align-items: center;
   gap: 7px;
+}
+.viewer-legend > button {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+#roi-legend[aria-pressed="false"] span {
+  text-decoration: line-through;
 }
 .mask-swatch {
   display: inline-block;

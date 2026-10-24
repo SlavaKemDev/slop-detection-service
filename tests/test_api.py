@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -191,6 +192,39 @@ def test_reject_large_dimensions(monkeypatch):
     with pytest.raises(HTTPException) as error:
         worker.decode_image(image_bytes(size=(5, 3)))
     assert error.value.status_code == 413
+
+
+def test_iphone_photo_keeps_native_dimensions():
+    with worker.decode_image(image_bytes("JPEG", size=(3672, 4896))) as image:
+        assert image.size == (3672, 4896)
+        assert image.mode == "RGB"
+
+
+@pytest.mark.parametrize("height", [6000, 6001])
+def test_24_megapixel_boundary(monkeypatch, height):
+    assert worker.MAX_PIXELS == Image.MAX_IMAGE_PIXELS == 24_000_000
+    image = SimpleNamespace(format="JPEG", width=4000, height=height,
+                            convert=lambda mode: image)
+    monkeypatch.setattr(Image, "open", lambda stream: nullcontext(image))
+    monkeypatch.setattr(worker.ImageOps, "exif_transpose", lambda source: source)
+    if height == 6000:
+        assert worker.decode_image(b"header only") is image
+    else:
+        with pytest.raises(HTTPException) as error:
+            worker.decode_image(b"header only")
+        assert error.value.status_code == 413
+        assert error.value.detail == "Изображение должно содержать не более 24 мегапикселей."
+
+
+@pytest.mark.parametrize("pillow_limit", [12, 6])
+def test_decompression_bomb_uses_current_pixel_limit(monkeypatch, pillow_limit):
+    payload = image_bytes(size=(5, 3))
+    monkeypatch.setattr(worker, "MAX_PIXELS", 3_000_000)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", pillow_limit)
+    with pytest.raises(HTTPException) as error:
+        worker.decode_image(payload)
+    assert error.value.status_code == 413
+    assert error.value.detail == "Изображение должно содержать не более 3 мегапикселей."
 
 
 def test_reject_animated_webp(worker_client):

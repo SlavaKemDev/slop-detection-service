@@ -131,7 +131,7 @@ function element(tag = "") {
     },
   };
 }
-function page(corrupt = false) {
+function page(corrupt = false, size = { width: 20, height: 10 }) {
   const nodes = new Map(
     [...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)].map(([tag, id]) => [
       id,
@@ -196,8 +196,8 @@ function page(corrupt = false) {
       revokeObjectURL: (u) => revoked.push(u),
     },
     Image: class {
-      naturalWidth = 20;
-      naturalHeight = 10;
+      naturalWidth = size.width;
+      naturalHeight = size.height;
       decode() {
         return corrupt
           ? Promise.reject(new Error("corrupt"))
@@ -273,6 +273,24 @@ test("corrupt file does not trigger inference", async () => {
   assert.equal(ui.get("error-message").hidden, false);
   assert.equal(ui.get("file-input").disabled, false);
 });
+for (const size of [{ width: 3672, height: 4896 }, { width: 6000, height: 4000 }])
+  test("full resolution upload and result are accepted: " + size.width + "x" + size.height, async () => {
+    const ui = page(false, size);
+    await ui.select(image("photo.png"));
+    assert.equal(ui.requests.length, 1);
+    ui.requests[0].respond({ ...result("native-mask"), ...size });
+    await tick();
+    assert.equal(ui.get("results").hidden, false);
+    assert.equal(ui.get("dimensions").textContent, size.width + " × " + size.height + " px");
+    assert.equal(ui.get("download-mask").href, "data:image/png;base64,native-mask");
+  });
+test("images above 24 megapixels are rejected before upload", async () => {
+  const ui = page(false, { width: 6001, height: 4000 });
+  await ui.select(image("oversized.png"));
+  assert.equal(ui.requests.length, 0);
+  assert.match(ui.get("error-message").textContent, /24 мегапикселей/);
+  assert.equal(ui.get("file-input").disabled, false);
+});
 test("error releases controls and retry submits same file", async () => {
   const ui = page();
   await ui.select(image("a.png"));
@@ -286,14 +304,15 @@ test("error releases controls and retry submits same file", async () => {
   assert.equal(ui.get("result-placeholder").hidden, false);
   ui.get("clear-file").click();
 });
-test("invalid response never reveals downloads", async () => {
-  const ui = page();
-  await ui.select(image("a.png"));
-  ui.requests[0].respond({ ...result("x"), width: -1 });
-  await tick();
-  assert.equal(ui.get("results").hidden, true);
-  assert.equal(ui.get("download-mask").href, undefined);
-});
+for (const size of [{ width: -1 }, { width: 6001, height: 4000 }])
+  test("invalid dimensions never reveal downloads: " + size.width, async () => {
+    const ui = page();
+    await ui.select(image("a.png"));
+    ui.requests[0].respond({ ...result("x"), ...size });
+    await tick();
+    assert.equal(ui.get("results").hidden, true);
+    assert.equal(ui.get("download-mask").href, undefined);
+  });
 test("busy upload ignores another input", async () => {
   const ui = page();
   await ui.select(image("a.png"));
@@ -308,18 +327,19 @@ test("ROI and view toggles keep legend slots and the raw mask download", async (
   ui.requests[0].respond({ ...r, roi: r.findings_bounds });
   await tick();
   const href = ui.get("download-mask").href;
-  const checkbox = ui.get("show-roi");
+  const toggle = ui.get("roi-legend");
+  assert.equal(ui.get("show-roi"), undefined);
   assert.equal(ui.viewer.showROI, true);
-  assert.equal(checkbox.checked, true);
-  assert.equal(checkbox.disabled, false);
+  assert.equal(toggle["aria-pressed"], "true");
+  assert.equal(toggle.disabled, false);
   assert.equal(ui.get("viewer-legend").hidden, false);
   assert.equal(ui.get("mask-legend").style.visibility, "visible");
   assert.equal(ui.get("roi-legend").style.visibility, "visible");
-  for (const checked of [false, true]) {
-    checkbox.checked = checked;
-    checkbox.emit("change");
-    assert.equal(ui.viewer.showROI, checked);
-    assert.equal(ui.get("roi-legend").style.visibility, checked ? "visible" : "hidden");
+  for (const visible of [false, true]) {
+    toggle.click();
+    assert.equal(ui.viewer.showROI, visible);
+    assert.equal(toggle["aria-pressed"], String(visible));
+    assert.equal(toggle.style.visibility, "visible");
     assert.equal(ui.get("mask-legend").style.visibility, "visible");
     assert.equal(ui.get("viewer-legend").hidden, false);
     assert.equal(ui.get("download-mask").href, href);
@@ -330,26 +350,35 @@ test("ROI and view toggles keep legend slots and the raw mask download", async (
   assert.equal(ui.get("viewer-legend").hidden, false);
   assert.equal(ui.get("mask-legend").style.visibility, "hidden");
   assert.equal(ui.get("roi-legend").style.visibility, "visible");
-  for (const checked of [false, true]) {
-    checkbox.checked = checked;
-    checkbox.emit("change");
-    assert.equal(ui.get("roi-legend").style.visibility, checked ? "visible" : "hidden");
+  for (const visible of [false, true]) {
+    toggle.click();
+    assert.equal(ui.viewer.showROI, visible);
+    assert.equal(toggle["aria-pressed"], String(visible));
+    assert.equal(toggle.style.visibility, "visible");
     assert.equal(ui.get("viewer-legend").hidden, false);
     assert.equal(ui.get("mask-legend").style.visibility, "hidden");
   }
+  toggle.click();
   ui.views[2].click();
-  assert.equal(checkbox.disabled, true);
+  assert.equal(toggle.disabled, true);
+  toggle.click();
+  assert.equal(ui.viewer.showROI, false);
   assert.equal(ui.get("viewer-legend").hidden, false);
   assert.equal(ui.get("roi-legend").style.visibility, "hidden");
   assert.equal(ui.get("mask-legend").style.visibility, "hidden");
   assert.equal(ui.get("roi-legend").hidden, false);
   assert.equal(ui.get("mask-legend").hidden, false);
   ui.get("focus-findings").click();
-  assert.equal(checkbox.disabled, false);
+  assert.equal(toggle.disabled, false);
+  assert.equal(toggle["aria-pressed"], "false");
+  assert.equal(ui.viewer.showROI, false);
   assert.equal(ui.viewer.view, "overlay");
   assert.equal(ui.get("viewer-legend").hidden, false);
   assert.equal(ui.get("mask-legend").style.visibility, "visible");
   assert.equal(ui.get("roi-legend").style.visibility, "visible");
+  toggle.click();
+  assert.equal(toggle["aria-pressed"], "true");
+  assert.equal(ui.viewer.showROI, true);
   assert.deepEqual(ui.viewer.focused, r.findings_bounds);
   assert.equal(ui.get("download-mask").href, href);
 });
@@ -358,7 +387,7 @@ test("ROI frame control is disabled when the result has no ROI", async () => {
   await ui.select(image("a.png"));
   ui.requests[0].respond(result("raw"));
   await tick();
-  assert.equal(ui.get("show-roi").disabled, true);
+  assert.equal(ui.get("roi-legend").disabled, true);
   assert.equal(ui.get("roi-legend").style.visibility, "hidden");
   assert.equal(ui.get("mask-legend").style.visibility, "visible");
   assert.equal(ui.get("viewer-legend").hidden, false);

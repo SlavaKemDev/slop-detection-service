@@ -1,6 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const N = window.NonSlop;
+const MAX_PIXELS = 24_000_000;
 const input = $("file-input");
 const dropzone = $("dropzone");
 const viewer = new N.Viewer($("inspection-canvas"), (zoom) => {
@@ -83,10 +84,11 @@ function setView(view) {
     $("mask-style").disabled =
     $("mask-opacity").disabled =
       mask || original;
-  $("show-roi").disabled = mask || !viewer.roi;
+  $("roi-legend").disabled = mask || !viewer.roi;
+  $("roi-legend").setAttribute("aria-pressed", String(viewer.showROI));
   $("mask-legend").style.visibility = mask || original ? "hidden" : "visible";
   $("roi-legend").style.visibility =
-    mask || !viewer.roi || !viewer.showROI ? "hidden" : "visible";
+    mask || !viewer.roi ? "hidden" : "visible";
   $("viewer-legend").hidden = !result;
   viewer.draw();
 }
@@ -107,8 +109,8 @@ async function selectFile(candidate) {
       URL.revokeObjectURL(url);
       return;
     }
-    if (preview.naturalWidth * preview.naturalHeight > 16_000_000)
-      throw new Error("Изображение должно содержать не более 16 мегапикселей.");
+    if (preview.naturalWidth * preview.naturalHeight > MAX_PIXELS)
+      throw new Error(`Изображение должно содержать не более ${MAX_PIXELS / 1_000_000} мегапикселей.`);
     if (originalURL) URL.revokeObjectURL(originalURL);
     originalURL = url;
     file = candidate;
@@ -318,7 +320,7 @@ async function analyzeImage() {
       !Number.isInteger(data.height) ||
       data.width < 1 ||
       data.height < 1 ||
-      data.width * data.height > 16_000_000 ||
+      data.width * data.height > MAX_PIXELS ||
       !data.mask_base64
     )
       throw new Error("Сервис вернул неполный результат.");
@@ -439,8 +441,8 @@ $("focus-findings").addEventListener("click", () => {
     viewer.focus(result.findings_bounds);
   }
 });
-$("show-roi").addEventListener("change", () => {
-  viewer.showROI = $("show-roi").checked;
+$("roi-legend").addEventListener("click", () => {
+  viewer.showROI = !viewer.showROI;
   setView(viewer.view);
 });
 $("mask-color").addEventListener("change", () => {

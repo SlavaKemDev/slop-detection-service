@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from services.common.http import MAX_UPLOAD, UploadLimit
 
-MAX_PIXELS = 16_000_000
+MAX_PIXELS = 24_000_000
 QUEUE_SIZE = 100
 RESULT_TTL = 300
 CLEANUP_INTERVAL = 1
@@ -45,7 +45,7 @@ def decode_image(data: bytes) -> Image.Image:
                     raise HTTPException(415, "Загрузите статичное изображение без анимации.")
                 return ImageOps.exif_transpose(image).convert("RGB")
     except (Image.DecompressionBombError, Image.DecompressionBombWarning):
-        raise HTTPException(413, "Изображение должно содержать не более 16 мегапикселей.")
+        raise HTTPException(413, f"Изображение должно содержать не более {round(MAX_PIXELS / 1_000_000)} мегапикселей.")
     except (UnidentifiedImageError, OSError, ValueError):
         raise HTTPException(422, "Не удалось прочитать изображение. Загрузите корректный JPEG, PNG или WebP.")
 
