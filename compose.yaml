@@ -34,6 +34,22 @@ services:
       - /tmp
     restart: unless-stopped
 
+  bot:
+    profiles: [telegram]
+    build:
+      context: .
+      dockerfile: services/bot/Dockerfile
+    environment:
+      API_URL: http://api:8000
+      BOT_TOKEN: ${BOT_TOKEN:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+
   inference:
     build:
       context: .

@@ -3,9 +3,10 @@
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 
 import httpx
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, Header, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -56,9 +57,12 @@ async def get_job(job_id: str):
 
 
 @app.post("/api/analyze")
-async def analyze(file: UploadFile):
+async def analyze(file: UploadFile, telegram_user: Annotated[str | None, Header(
+        alias="X-Telegram-User", pattern=r"^(user|chat):-?[0-9]+$", max_length=64)] = None):
     data = await read_upload(file)
-    return await forward("POST", "/analyze", files={"file": ("image", data, "application/octet-stream")})
+    headers = {"X-Telegram-User": telegram_user} if telegram_user is not None else {}
+    return await forward("POST", "/analyze", headers=headers,
+                         files={"file": ("image", data, "application/octet-stream")})
 
 
 frontend = Path(__file__).resolve().parents[1] / "web/frontend"

@@ -3,7 +3,8 @@
 from fastapi import HTTPException, UploadFile
 from starlette.responses import JSONResponse
 
-MAX_UPLOAD = 20 * 1024 * 1024
+from services.common.limits import MAX_UPLOAD
+
 MAX_BODY = MAX_UPLOAD + 1024 * 1024
 MAX_CONCURRENT_UPLOADS = 4
 

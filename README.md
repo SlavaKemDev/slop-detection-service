@@ -8,6 +8,7 @@
 
 ```text
 Браузер -> web (nginx) -> api (FastAPI) -> inference (PyTorch)
+Telegram -> bot (aiogram) -> api -> inference
 ```
 
 Модель A анализирует весь кадр в 448x448 и выбирает квадрат 384x384 для
@@ -70,6 +71,49 @@ PYTHONPATH=services/inference/model_code DEVICE=mps JOBS_DIR="$PWD/.jobs" \
 docker compose -f compose.yaml -f compose.mps.yaml up --build -d
 ```
 
+## Telegram: @NonSlopBot
+
+Бот работает отдельным сервисом `bot` через long polling. Он обращается к тому
+же API и использует те же модели, что и веб-интерфейс. Дополнительный порт
+или публичный webhook не нужен. Без профиля `telegram` бот не запускается.
+
+Добавьте `BOT_TOKEN` из BotFather в `.env` (см. `.env.example`). В Mini App
+BotFather включите [Guest Mode](https://core.telegram.org/bots/features#guest-bots)
+для @NonSlopBot. В чате, где бот не состоит,
+ответьте на картинку сообщением `@NonSlopBot проверь на слоп` и отправьте его.
+Это обычное сообщение с упоминанием; выбирать inline-результат не требуется.
+
+Если бот уже добавлен в чат, ответьте на картинку командой `/check` или
+`/check@NonSlopBot`. В личном чате с ботом команда работает так же.
+В группах с включенным Privacy Mode используйте `/check@NonSlopBot`, чтобы
+Telegram однозначно передал команду этому боту.
+Поддерживаются фотографии и документы JPEG, PNG, WebP до 20 МиБ. Для сохранения
+исходного качества отправляйте изображение как файл. Бот возвращает в чат
+текстовый отчет: результат проверки, долю измененной области и оценку способа
+правки. Пока изображение пользователя ожидает в очереди inference или
+обрабатывается, повторный запрос этого пользователя отклоняется, в том числе
+из другого чата или через другой способ вызова. Проверки разных пользователей
+идут в общую очередь inference. Ограничение учитывается в самой очереди и
+сохраняется при перезапуске бота. Команда без картинки в reply показывает подсказку.
+
+Запуск вместе с веб-интерфейсом:
+
+```bash
+# CPU
+docker compose --profile telegram up --build -d
+# CUDA
+docker compose -f compose.yaml -f compose.cuda.yaml --profile telegram up --build -d
+# MPS: сначала запустите нативный inference, как описано выше
+docker compose -f compose.yaml -f compose.mps.yaml --profile telegram up --build -d
+```
+
+Держите только один экземпляр polling-бота с этим токеном. Если ранее был
+настроен webhook, отключите его перед запуском polling. Логи бота:
+
+```bash
+docker compose --profile telegram logs -f bot
+```
+
 ## Проверка и остановка
 
 ```bash
@@ -80,4 +124,5 @@ docker compose down
 
 `device` в ответе health показывает выбранное устройство. Перед сменой режима
 остановите текущий Docker-стек. Для CUDA/MPS добавляйте к командам Compose те же
-`-f`, что при запуске; нативный MPS-worker останавливается через Ctrl+C.
+`-f`, что при запуске; для бота добавляйте `--profile telegram`.
+Нативный MPS-worker останавливается через Ctrl+C.

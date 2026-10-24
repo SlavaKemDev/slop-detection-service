@@ -13,9 +13,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, Header, HTTPException, UploadFile
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
@@ -158,6 +159,7 @@ async def cleanup_loop(app):
 async def worker(app: FastAPI):
     while True:
         job_id = await app.state.queue.get()
+        job = None
         try:
             if job_id is None:
                 return
@@ -194,6 +196,8 @@ async def worker(app: FastAPI):
             finally:
                 if job_id is not None:
                     app.state.inflight -= 1
+                if job is not None:
+                    app.state.telegram_pending.discard(job.get("telegram_user"))
                 app.state.queue.task_done()
 
 
@@ -212,6 +216,7 @@ async def lifespan(app):
     app.state.enqueued_count = 0
     app.state.dequeued_count = 0
     app.state.inflight = 0
+    app.state.telegram_pending = set()
     app.state.submitting = set()
     app.state.accepting = True
     app.state.cleanup_event = asyncio.Event()
@@ -267,10 +272,14 @@ async def health():
 
 
 @app.post("/analyze", status_code=202)
-async def analyze(file: UploadFile):
+async def analyze(file: UploadFile, telegram_user: Annotated[str | None, Header(
+        alias="X-Telegram-User", pattern=r"^(user|chat):-?[0-9]+$", max_length=64)] = None):
     if not app.state.accepting or app.state.worker.done() or app.state.cleaner.done():
         await file.close()
         raise HTTPException(503, "Обработчик недоступен.")
+    if telegram_user is not None and telegram_user in app.state.telegram_pending:
+        await file.close()
+        raise HTTPException(429, "Ваше изображение уже в очереди или обрабатывается. Дождитесь результата.")
     if app.state.inflight >= QUEUE_SIZE:
         await file.close()
         raise HTTPException(429, "Очередь заполнена. Повторите позже.", headers={"Retry-After": "2"})
@@ -280,6 +289,8 @@ async def analyze(file: UploadFile):
         raise HTTPException(503, "Хранилище результатов заполнено. Повторите позже.")
 
     app.state.inflight += 1
+    if telegram_user is not None:
+        app.state.telegram_pending.add(telegram_user)
     submitting = asyncio.current_task()
     app.state.submitting.add(submitting)
     job_id = uuid.uuid4().hex
@@ -292,6 +303,7 @@ async def analyze(file: UploadFile):
             "ticket": app.state.enqueued_count + 1,
             "file_name": file.filename,
             "file_size": size,
+            "telegram_user": telegram_user,
         }
         app.state.queue.put_nowait(job_id)
         app.state.enqueued_count += 1
@@ -310,6 +322,7 @@ async def analyze(file: UploadFile):
         finally:
             if not enqueued:
                 app.state.inflight -= 1
+                app.state.telegram_pending.discard(telegram_user)
             app.state.submitting.discard(submitting)
             await file.close()
 
