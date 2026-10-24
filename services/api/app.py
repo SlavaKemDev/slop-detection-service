@@ -50,6 +50,11 @@ async def health():
     return await forward("GET", "/health")
 
 
+@app.get("/api/jobs/{job_id}")
+async def get_job(job_id: str):
+    return await forward("GET", f"/jobs/{job_id}")
+
+
 @app.post("/api/analyze")
 async def analyze(file: UploadFile):
     data = await read_upload(file)

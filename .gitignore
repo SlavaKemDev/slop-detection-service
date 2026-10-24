@@ -212,6 +212,7 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Local model bundle and demo artifacts
+.jobs/
 .DS_Store
 services/inference/model_code/
 services/inference/models/*.pth

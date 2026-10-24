@@ -243,6 +243,7 @@ async function analyzeImage() {
   showError();
   resetResult();
   busy = true;
+  $("analyzing-label").textContent = "Загружаем изображение…";
   updateControls();
   viewer.mask =
     viewer.fill =
@@ -276,9 +277,58 @@ async function analyzeImage() {
           : "Не удалось выполнить анализ. Повторите проверку.",
       );
     }
-    const data = await response.json();
+    const submitted = await response.json();
+    let data = submitted;
+    if (response.status === 202) {
+      if (!submitted || !/^[a-f0-9]{32}$/.test(submitted.job_id))
+        throw new Error("Сервис вернул некорректный номер проверки.");
+      while (true) {
+        if (
+          token !== generation ||
+          pendingRequest !== controller ||
+          controller.signal.aborted
+        )
+          return;
+        const status = await fetch(`/api/jobs/${submitted.job_id}`, {
+          signal: controller.signal,
+        });
+        const job = await status.json();
+        if (
+          token !== generation ||
+          pendingRequest !== controller ||
+          controller.signal.aborted
+        )
+          return;
+        if (!status.ok)
+          throw new Error(
+            typeof job?.detail === "string"
+              ? job.detail
+              : "Не удалось получить статус проверки.",
+          );
+        if (job?.status === "error")
+          throw new Error(
+            typeof job.error === "string"
+              ? job.error
+              : "Не удалось выполнить проверку.",
+          );
+        if (job?.status === "done") {
+          data = job.result;
+          break;
+        }
+        if (job?.status === "pending") {
+          $("analyzing-label").textContent =
+            Number.isInteger(job.queue_position) && job.queue_position > 0
+              ? `Позиция в очереди: ${job.queue_position}`
+              : "Ожидаем в очереди…";
+        } else if (job?.status === "running") {
+          $("analyzing-label").textContent = "Проверяем фотографию";
+        } else throw new Error("Неизвестный статус проверки.");
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
     if (token !== generation || pendingRequest !== controller) return;
     if (
+      !data ||
       typeof data.manipulated !== "boolean" ||
       !Number.isFinite(data.area_fraction) ||
       data.area_fraction < 0 ||

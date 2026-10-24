@@ -54,7 +54,10 @@
               ><span class="upload-link">Выбрать файл</span
               ><small>JPG, PNG, WebP · до 20 МиБ · до 16 Мп</small>
             </button>
-            <p class="privacy">Фотографии не сохраняются в истории сервиса.</p>
+            <p class="privacy">
+              Файл временно хранится на сервере для проверки. Результат
+              автоматически удаляется через 5 минут.
+            </p>
           </div>
           <div id="loaded-workspace" hidden>
             <div class="toolbar">
@@ -134,7 +137,9 @@
                     <div class="analysis-card">
                       <span class="spinner" aria-hidden="true"></span>
                       <div>
-                        <strong>Проверяем фотографию</strong>
+                        <strong id="analyzing-label"
+                          >Проверяем фотографию</strong
+                        >
                         <p>Ищем области изменения и анализируем детали.</p>
                       </div>
                     </div>

@@ -31,6 +31,11 @@ API: `manipulated` теперь означает непустую сегмент
 `regions_truncated`. Модель, пороги и пиксели маски не менялись. Старое поле
 `overlay_base64` сохранено для совместимости; новый интерфейс рисует цветную маску сам.
 
+Интерфейс поддерживает очередь: `POST /api/analyze` возвращает `202` и `job_id`,
+затем статус читается из `GET /api/jobs/{job_id}`. Позиция в очереди видна пользователю.
+Синхронный ответ старого worker также поддерживается. В актуальном worker файл временно
+сохраняется для обработки, а готовый результат хранится до 5 минут; это не постоянная история.
+
 ## Как работает
 
 ```text
@@ -39,8 +44,8 @@ API: `manipulated` теперь означает непустую сегмент
 
 Модель A анализирует весь кадр в 448x448 и выбирает квадрат 384x384 для
 уточнения моделью B. MobileNet объединяет маскированный ROI с признаками B
-и определяет способ изменения. Веса загружаются один раз; изображения
-не сохраняются на сервере. Релизы указаны в `services/inference/models/`.
+и определяет способ изменения. Веса загружаются один раз.
+Релизы указаны в `services/inference/models/`.
 
 ## Подготовка
 
@@ -87,7 +92,7 @@ web и API в Docker, inference нативно в macOS.
 ```bash
 python3.11 -m venv .venv
 .venv/bin/python -m pip install torch==2.5.1 torchvision==0.20.1 -r services/inference/requirements.txt
-PYTHONPATH=services/inference/model_code DEVICE=mps \
+PYTHONPATH=services/inference/model_code DEVICE=mps JOBS_DIR="$PWD/.jobs" \
   .venv/bin/python -m uvicorn services.inference.app:app --host 127.0.0.1 --port 8001
 ```
 

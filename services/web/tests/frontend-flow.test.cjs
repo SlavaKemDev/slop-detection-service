@@ -7,6 +7,69 @@ const N = require("../frontend/viewer.js");
 const html = readFileSync(join(__dirname, "../frontend/index.html"), "utf8");
 const script = readFileSync(join(__dirname, "../frontend/app.js"), "utf8");
 const tick = () => new Promise(setImmediate);
+
+test("queued job reports pending/running and renders final mask", async () => {
+  const ui = page();
+  await ui.select(image("queued.png"));
+  ui.requests[0].respond({ job_id: "a".repeat(32) }, true, 202);
+  await tick();
+  assert.equal(ui.requests[1].url, "/api/jobs/" + "a".repeat(32));
+  ui.requests[1].respond({ status: "pending", queue_position: 2 });
+  await tick();
+  assert.match(ui.get("analyzing-label").textContent, /2/);
+  [...ui.timers.values()].at(-1)();
+  await tick();
+  ui.requests[2].respond({ status: "running" });
+  await tick();
+  assert.equal(ui.get("analyzing-label").textContent, "Проверяем фотографию");
+  [...ui.timers.values()].at(-1)();
+  await tick();
+  ui.requests[3].respond({ status: "done", result: result("queued-mask") });
+  await tick();
+  assert.equal(
+    ui.get("download-mask").href,
+    "data:image/png;base64,queued-mask",
+  );
+});
+for (const job of [
+  { status: "error", error: "Queue failed" },
+  { status: "unknown" },
+  { status: "done" },
+]) {
+  test(
+    "invalid/failed queued result is not rendered: " + job.status,
+    async () => {
+      const ui = page();
+      await ui.select(image("x.png"));
+      ui.requests[0].respond({ job_id: "b".repeat(32) }, true, 202);
+      await tick();
+      ui.requests[1].respond(job);
+      await tick();
+      assert.equal(ui.get("results").hidden, true);
+      assert.equal(ui.get("retry").hidden, false);
+    },
+  );
+}
+test("clear while polling prevents stale result from appearing", async () => {
+  const ui = page();
+  await ui.select(image("x.png"));
+  ui.requests[0].respond({ job_id: "c".repeat(32) }, true, 202);
+  await tick();
+  ui.get("clear-file").click();
+  assert.equal(ui.requests[1].signal.aborted, true);
+  ui.requests[1].respond({ status: "done", result: result("stale") });
+  await tick();
+  assert.equal(ui.get("results").hidden, true);
+  assert.equal(ui.get("download-mask").href, undefined);
+});
+test("malformed job id is rejected before polling", async () => {
+  const ui = page();
+  await ui.select(image("x.png"));
+  ui.requests[0].respond({ job_id: "../bad" }, true, 202);
+  await tick();
+  assert.equal(ui.requests.length, 1);
+  assert.equal(ui.get("retry").hidden, false);
+});
 const image = (name) => new File(["image"], name, { type: "image/png" });
 const result = (name) => ({
   manipulated: true,
@@ -139,7 +202,8 @@ function page(corrupt = false) {
         requests.push({
           url,
           ...options,
-          respond: (data, ok = true) => resolve({ ok, json: async () => data }),
+          respond: (data, ok = true, status = 200) =>
+            resolve({ ok, status, json: async () => data }),
           reject,
         }),
       ),

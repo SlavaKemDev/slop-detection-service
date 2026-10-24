@@ -40,9 +40,11 @@ services:
       dockerfile: services/inference/Dockerfile
     environment:
       DEVICE: cpu
+      JOBS_DIR: /data/jobs
       MODEL_PATH: /app/services/inference/models/A.pth
       EDIT_SOURCE_MODEL_PATH: /app/services/inference/models/edit_source/best.pth
     volumes:
+      - jobs:/data/jobs
       - type: bind
         source: ./services/inference/models/A.pth
         target: /app/services/inference/models/A.pth
@@ -70,4 +72,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    stop_grace_period: 3m
     restart: unless-stopped
+
+volumes:
+  jobs:
