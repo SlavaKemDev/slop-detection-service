@@ -26,5 +26,6 @@ WORKDIR /app
 COPY --from=dependencies /opt/venv /opt/venv
 COPY services/inference/ ./services/inference/
 COPY services/common/ ./services/common/
+RUN mkdir -p /data/jobs && chown 10001:10001 /data/jobs
 USER 10001:10001
 CMD ["uvicorn", "services.inference.app:app", "--host", "0.0.0.0", "--port", "8001"]

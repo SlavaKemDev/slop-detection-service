@@ -12,8 +12,8 @@
 
 Модель A анализирует весь кадр в 448x448 и выбирает квадрат 384x384 для
 уточнения моделью B. MobileNet объединяет маскированный ROI с признаками B
-и определяет способ изменения. Веса загружаются один раз; изображения
-не сохраняются на сервере. Релизы указаны в `services/inference/models/`.
+и определяет способ изменения. Веса загружаются один раз.
+Релизы указаны в `services/inference/models/`.
 
 ## Подготовка
 
@@ -60,7 +60,7 @@ web и API в Docker, inference нативно в macOS.
 ```bash
 python3.11 -m venv .venv
 .venv/bin/python -m pip install torch==2.5.1 torchvision==0.20.1 -r services/inference/requirements.txt
-PYTHONPATH=services/inference/model_code DEVICE=mps \
+PYTHONPATH=services/inference/model_code DEVICE=mps JOBS_DIR="$PWD/.jobs" \
   .venv/bin/python -m uvicorn services.inference.app:app --host 127.0.0.1 --port 8001
 ```
 

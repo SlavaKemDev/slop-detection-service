@@ -183,6 +183,7 @@ async function analyzeImage() {
   pendingRequest = controller;
   $("results").hidden = true;
   setProbabilityTooltip(false);
+  $("analyzing-label").textContent = "Загружаем изображение...";
   $("analyzing-state").hidden = false;
   $("image-stage").setAttribute("aria-busy", "true");
   setView("original");
@@ -196,7 +197,31 @@ async function analyzeImage() {
       const error = await response.json().catch(() => ({}));
       throw new Error(typeof error.detail === "string" ? error.detail : "Не удалось выполнить анализ. Загрузите файл ещё раз.");
     }
-    const data = await response.json().catch(() => ({}));
+    const submission = await response.json().catch(() => ({}));
+    if (controller.signal.aborted || pendingRequest !== controller) return;
+    if (!submission || typeof submission.job_id !== "string" || !submission.job_id) throw new Error("Не удалось создать проверку. Загрузите файл ещё раз.");
+    let data;
+    while (!controller.signal.aborted && pendingRequest === controller) {
+      const statusResponse = await fetch(`/api/jobs/${encodeURIComponent(submission.job_id)}`, { signal: controller.signal });
+      if (controller.signal.aborted || pendingRequest !== controller) return;
+      const job = await statusResponse.json().catch(() => ({}));
+      if (controller.signal.aborted || pendingRequest !== controller) return;
+      if (!statusResponse.ok) throw new Error(typeof job?.detail === "string" ? job.detail : "Не удалось получить статус проверки. Загрузите файл ещё раз.");
+      if (job?.status === "error") throw new Error(typeof job.error === "string" ? job.error : "Не удалось выполнить анализ. Загрузите файл ещё раз.");
+      if (job?.status === "done") {
+        data = job.result;
+        break;
+      }
+      if (job?.status === "pending") {
+        $("analyzing-label").textContent = Number.isInteger(job.queue_position) && job.queue_position > 0
+          ? `Позиция в очереди: ${job.queue_position}` : "Ожидаем в очереди...";
+      } else if (job?.status === "running") {
+        $("analyzing-label").textContent = "Проверяем изображение...";
+      } else {
+        throw new Error("Не удалось получить статус проверки. Загрузите файл ещё раз.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
     if (controller.signal.aborted || pendingRequest !== controller) return;
     if (!data || typeof data.manipulated !== "boolean" || !Number.isFinite(data.area_fraction) || data.area_fraction < 0 || data.area_fraction > 1 || !Number.isFinite(data.inference_ms) || !data.mask_base64 || !data.overlay_base64) throw new Error("Неполный результат. Загрузите файл ещё раз.");
     result = data;
