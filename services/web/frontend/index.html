@@ -9,7 +9,7 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%231e293b'/%3E%3Cpath d='M13 9H9v9m18 13h4v-9M23 9h8v5M9 26v5h8' fill='none' stroke='%23f3f6fa' stroke-width='3'/%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="/style.css?v=inspection1" />
+    <link rel="stylesheet" href="/style.css?v=inspection6" />
     <script src="/viewer.js?v=inspection2" defer></script>
     <script src="/vendor/jspdf.umd.min.js?v=4.2.1" defer></script>
     <script src="/pdf-report.js?v=1" defer></script>
@@ -30,7 +30,6 @@
           hidden
         />
         <section id="intro" class="intro">
-          <span class="eyebrow">Рассмотрите то, что легко упустить</span>
           <h1>
             Найдите следы ИИ-редактирования<br class="desktop-break" />
             на фотографии
@@ -49,15 +48,15 @@
         >
           <div id="empty-state" class="empty-state">
             <button id="choose-file" class="upload-area" type="button">
-              <span class="upload-icon" aria-hidden="true">↑</span
-              ><strong>Перетащите фотографию сюда</strong
-              ><span class="upload-link">Выбрать файл</span
-              ><small>JPG, PNG, WebP · до 20 МиБ · до 16 Мп</small>
+              <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                <rect x="4.5" y="4.5" width="23" height="23" rx="4" stroke="currentColor" stroke-width="1.4" />
+                <circle cx="21" cy="11" r="2" stroke="currentColor" stroke-width="1.4" />
+                <path d="m5 23 7-8 6 6 3-3 6 6" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+              </svg>
+              <strong>Перетащите фотографию сюда</strong>
+              <span class="upload-link">Выбрать файл</span>
+              <small>JPG, PNG, WebP · до 20 МиБ · до 16 Мп</small>
             </button>
-            <p class="privacy">
-              Файл временно хранится на сервере для проверки. Результат
-              автоматически удаляется через 5 минут.
-            </p>
           </div>
           <div id="loaded-workspace" hidden>
             <div class="toolbar">
@@ -296,10 +295,7 @@
           </button>
         </section>
         <section id="examples" class="examples" aria-label="Учебные примеры">
-          <div class="examples-heading">
-            <h2>Попробуйте на примере</h2>
-            <span>Одна фотография до и после правки</span>
-          </div>
+          <h2>Попробуйте на примере</h2>
           <div class="example-grid">
             <button class="example" data-example="clean.jpg" type="button">
               <img
@@ -320,10 +316,6 @@
               >
             </button>
           </div>
-          <p class="small muted">
-            Запускается реальная модель. Эти примеры показывают работу
-            интерфейса, а не независимую оценку качества.
-          </p>
         </section>
         <footer>NonSlop · Инструмент проверки локальных изменений</footer>
       </main>
