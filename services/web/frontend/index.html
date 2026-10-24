@@ -9,11 +9,11 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%231e293b'/%3E%3Cpath d='M13 9H9v9m18 13h4v-9M23 9h8v5M9 26v5h8' fill='none' stroke='%23f3f6fa' stroke-width='3'/%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="/style.css?v=inspection6" />
-    <script src="/viewer.js?v=inspection2" defer></script>
+    <link rel="stylesheet" href="/style.css?v=inspection12" />
+    <script src="/viewer.js?v=inspection5" defer></script>
     <script src="/vendor/jspdf.umd.min.js?v=4.2.1" defer></script>
     <script src="/pdf-report.js?v=1" defer></script>
-    <script src="/app.js?v=inspection2" defer></script>
+    <script src="/app.js?v=inspection8" defer></script>
   </head>
   <body>
     <div class="app">
@@ -135,12 +135,7 @@
                   >
                     <div class="analysis-card">
                       <span class="spinner" aria-hidden="true"></span>
-                      <div>
-                        <strong id="analyzing-label"
-                          >Проверяем фотографию</strong
-                        >
-                        <p>Ищем области изменения и анализируем детали.</p>
-                      </div>
+                      <strong id="analyzing-label">Проверяем фотографию</strong>
                     </div>
                   </div>
                 </div>
@@ -172,24 +167,18 @@
                       /><output id="opacity-value">40%</output></label
                     >
                   </div>
-                  <label class="roi-control"
-                    ><input id="show-roi" type="checkbox" checked /> Рамка
-                    детальной проверки</label
-                  >
+                  <label class="roi-control">
+                    <input id="show-roi" type="checkbox" checked /> Область детальной проверки
+                  </label>
                 </div>
                 <div id="viewer-legend" class="viewer-legend" hidden>
                   <span id="mask-legend"
                     ><i class="mask-swatch" aria-hidden="true"></i
                     >Предполагаемые изменения</span
                   ><span id="roi-legend"
-                    ><i class="roi-swatch" aria-hidden="true"></i>Участок
-                    дополнительной проверки</span
+                    ><i class="roi-swatch" aria-hidden="true"></i>Область детальной проверки</span
                   >
                 </div>
-                <p class="viewer-hint">
-                  Колесо / + − — масштаб · перетащите, чтобы переместиться · 0 —
-                  вписать
-                </p>
               </div>
               <aside
                 id="result-panel"
@@ -197,19 +186,26 @@
                 aria-label="Результат проверки"
                 aria-live="polite"
               >
-                <div id="result-placeholder">
-                  <span class="eyebrow">Анализ изображения</span>
-                  <h2>Результат появится здесь</h2>
-                  <p>
-                    Выделенные области можно будет приблизить и рассмотреть.
-                  </p>
+                <div id="result-placeholder" class="result-skeleton" aria-hidden="true">
+                  <span class="skeleton skeleton-badge"></span>
+                  <span class="skeleton skeleton-heading"></span>
+                  <div class="skeleton-metrics">
+                    <span class="skeleton"></span><span class="skeleton"></span>
+                  </div>
+                  <span class="skeleton skeleton-button"></span>
+                  <div class="skeleton-source">
+                    <span class="skeleton"></span><span class="skeleton"></span>
+                  </div>
+                  <div class="skeleton-actions">
+                    <span class="skeleton skeleton-button"></span>
+                    <span class="skeleton skeleton-button"></span>
+                  </div>
                 </div>
                 <div id="results" hidden>
                   <span id="verdict-badge" class="status-badge"
-                    >Результат модели</span
+                    >Результат проверки</span
                   >
                   <h2 id="result-title"></h2>
-                  <p id="result-description" class="result-description"></p>
                   <div class="metrics">
                     <div>
                       <span>Площадь выделения</span
@@ -238,42 +234,31 @@
                     <p id="edit-source" class="attribution-title"></p>
                     <p id="attribution-note" class="muted"></p>
                     <details id="probability-details">
-                      <summary>Оценки классификатора</summary>
-                      <p class="small muted">
-                        Для области детальной проверки. Не вероятность
-                        подлинности всей фотографии.
-                      </p>
+                      <summary>Оценки вариантов</summary>
                       <dl
                         id="class-probabilities"
                         class="class-probabilities"
                       ></dl>
                     </details>
                   </section>
-                  <details class="technical-details">
-                    <summary>Подробности проверки</summary>
-                    <dl id="technical-info"></dl>
-                    <p id="coverage-note" class="small muted"></p>
-                    <button id="focus-roi" type="button" class="text-button">
-                      Приблизить участок проверки
-                    </button>
-                  </details>
                   <div class="export-actions">
                     <button
                       id="download-report"
                       class="button primary wide"
                       type="button"
+                      aria-label="Скачать PDF-отчёт"
                     >
-                      Скачать PDF-отчёт</button
+                      PDF-отчёт</button
                     ><a
                       id="download-mask"
                       class="button secondary wide"
                       download="nonslop-mask.png"
-                      >Скачать PNG-маску</a
+                      aria-label="Скачать PNG-маску"
+                      >PNG-маска</a
                     >
                   </div>
                   <p class="disclaimer">
-                    Результат помогает проверке, но не удостоверяет подлинность
-                    фотографии.
+                    Результат не подтверждает подлинность фотографии.
                   </p>
                 </div>
               </aside>

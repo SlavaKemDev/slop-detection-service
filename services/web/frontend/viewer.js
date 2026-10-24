@@ -8,9 +8,9 @@
   const classes = ["ps", "flux1dev", "flux1filldev", "non-ai"];
   const labels = {
     ps: "Редактирование в Photoshop",
-    flux1dev: "Генеративное редактирование (FLUX.1 dev)",
-    flux1filldev: "Дорисовка области (FLUX.1 Fill)",
-    "non-ai": "Без признаков ИИ по классификатору",
+    flux1dev: "Генеративное редактирование",
+    flux1filldev: "Дорисовка области",
+    "non-ai": "Без признаков ИИ-редактирования",
   };
   const escapeHTML = (s) =>
     String(s ?? "").replace(
@@ -59,23 +59,23 @@
       positive,
       disagreement,
       title: positive
-        ? "Выделены подозрительные области"
-        : "Признаки локальной правки не найдены",
+        ? "Есть признаки правки"
+        : "Изменения не найдены",
       description: positive
-        ? "Модель выделила участки, которые стоит рассмотреть внимательнее."
-        : "Сегментатор не выделил изменённые пиксели. Это не подтверждение подлинности фотографии.",
+        ? ""
+        : "Это не подтверждает подлинность фотографии.",
       attribution: !positive
         ? "Способ изменения не определяется"
         : unavailable
           ? "Не удалось определить"
           : labels[source.label],
       note: !positive
-        ? "Модель не выделила подозрительных областей."
+        ? ""
         : unavailable
-          ? "В участке детальной проверки нет данных для определения способа изменения. Это не означает, что весь кадр чистый."
+          ? "Это не подтверждает отсутствие правки."
           : disagreement
-            ? "Результаты расходятся: сегментатор выделил область, а классификатор не подтвердил ИИ-изменение. Маска сохранена для проверки."
-            : "Предположение относится к выделенным пикселям в участке детальной проверки, а не ко всей фотографии.",
+            ? "Подозрительные области найдены, но ИИ-редактирование не подтверждено."
+            : "",
       probabilities:
         positive && !unavailable && validProbabilities(source.probabilities)
           ? source.probabilities
@@ -156,11 +156,12 @@
       canvas.addEventListener(
         "wheel",
         (event) => {
-          if (!this.image || event.ctrlKey) return;
+          if (!this.image) return;
           event.preventDefault();
           const bounds = canvas.getBoundingClientRect();
+          // Trackpad pinch arrives as Ctrl+wheel.
           this.camera.zoom(
-            Math.exp(-event.deltaY * 0.002),
+            Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.002)),
             event.clientX - bounds.left,
             event.clientY - bounds.top,
           );
@@ -398,7 +399,7 @@
         this.view,
         this.showROI,
       );
-      this.onZoom(Math.round(c.scale * 100));
+      this.onZoom(Math.round((c.scale / c.minimum) * 100));
     }
     exportImage(overlay) {
       const canvas = document.createElement("canvas");

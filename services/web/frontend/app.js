@@ -36,6 +36,7 @@ function updateControls() {
   });
   $("download-report").disabled = !result || busy;
   $("analyzing-state").hidden = !busy;
+  $("result-placeholder").hidden = !busy;
   $("image-stage").setAttribute("aria-busy", String(busy));
   $("retry").hidden =
     !$("error-message").textContent || !file || busy || reading;
@@ -83,9 +84,10 @@ function setView(view) {
     $("mask-opacity").disabled =
       mask || original;
   $("show-roi").disabled = mask || !viewer.roi;
-  $("viewer-legend").hidden = !result || mask;
-  $("mask-legend").hidden = original;
-  $("roi-legend").hidden = !viewer.roi || !$("show-roi").checked;
+  $("mask-legend").style.visibility = mask || original ? "hidden" : "visible";
+  $("roi-legend").style.visibility =
+    mask || !viewer.roi || !viewer.showROI ? "hidden" : "visible";
+  $("viewer-legend").hidden = !result;
   viewer.draw();
 }
 async function selectFile(candidate) {
@@ -163,18 +165,18 @@ function regionButtons(data) {
     });
   $("region-note").hidden = !data.regions_truncated;
   $("region-note").textContent =
-    "Показаны 50 крупнейших областей. Полная маска и «Все находки» включают остальные.";
+    "В списке 50 крупнейших областей. В маске сохранены все.";
 }
 function renderAttribution(data) {
   const s = N.summary(data);
   $("result-title").textContent = s.title;
-  $("result-description").textContent = s.description;
   $("verdict-badge").textContent = s.disagreement
-    ? "Результаты моделей расходятся"
-    : "Результат модели";
+    ? "Неоднозначный результат"
+    : "Результат проверки";
   $("verdict-badge").classList.toggle("clean", !s.positive);
   $("edit-source").textContent = s.attribution;
   $("attribution-note").textContent = s.note;
+  $("attribution-note").hidden = !s.note;
   $("probability-details").hidden = !s.probabilities;
   const list = $("class-probabilities");
   list.replaceChildren();
@@ -207,28 +209,6 @@ function renderResult(data) {
     data.width,
     data.height,
   );
-  $("focus-roi").hidden = !viewer.roi;
-  $("coverage-note").textContent = viewer.roi
-    ? "Весь кадр проверен. Жёлтой рамкой отмечен участок, дополнительно проверенный в исходном разрешении."
-    : "Весь кадр проверен первой моделью. Участок для дополнительной проверки недоступен.";
-  const info = $("technical-info");
-  info.replaceChildren();
-  for (const [title, value] of [
-    ["Модель", data.model],
-    ["Классификатор", data.edit_source_model || "—"],
-    ["Устройство", data.device],
-    [
-      "Обработка моделью",
-      Math.round(data.inference_ms).toLocaleString("ru-RU") + " мс",
-    ],
-    ["Размер маски", data.width + " × " + data.height + " px"],
-  ]) {
-    const dt = document.createElement("dt"),
-      dd = document.createElement("dd");
-    dt.textContent = title;
-    dd.textContent = value;
-    info.append(dt, dd);
-  }
   $("download-mask").href = "data:image/png;base64," + data.mask_base64;
   $("download-mask").download =
     file.name.replace(/\.[^.]+$/, "") + "-nonslop-mask.png";
@@ -458,10 +438,6 @@ $("focus-findings").addEventListener("click", () => {
     setView("overlay");
     viewer.focus(result.findings_bounds);
   }
-});
-$("focus-roi").addEventListener("click", () => {
-  setView("overlay");
-  viewer.focus(viewer.roi);
 });
 $("show-roi").addEventListener("change", () => {
   viewer.showROI = $("show-roi").checked;

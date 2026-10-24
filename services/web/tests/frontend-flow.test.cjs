@@ -11,6 +11,8 @@ const tick = () => new Promise(setImmediate);
 test("queued job reports pending/running and renders final mask", async () => {
   const ui = page();
   await ui.select(image("queued.png"));
+  assert.equal(ui.get("result-placeholder").hidden, false);
+  assert.equal(ui.get("results").hidden, true);
   ui.requests[0].respond({ job_id: "a".repeat(32) }, true, 202);
   await tick();
   assert.equal(ui.requests[1].url, "/api/jobs/" + "a".repeat(32));
@@ -26,6 +28,8 @@ test("queued job reports pending/running and renders final mask", async () => {
   await tick();
   ui.requests[3].respond({ status: "done", result: result("queued-mask") });
   await tick();
+  assert.equal(ui.get("result-placeholder").hidden, true);
+  assert.equal(ui.get("analyzing-state").hidden, true);
   assert.equal(
     ui.get("download-mask").href,
     "data:image/png;base64,queued-mask",
@@ -46,6 +50,7 @@ for (const job of [
       ui.requests[1].respond(job);
       await tick();
       assert.equal(ui.get("results").hidden, true);
+      assert.equal(ui.get("result-placeholder").hidden, true);
       assert.equal(ui.get("retry").hidden, false);
     },
   );
@@ -86,6 +91,7 @@ function element(tag = "") {
     classes = new Set();
   return {
     hidden: /\bhidden\b/.test(tag),
+    checked: /\bchecked\b/.test(tag),
     disabled: false,
     dataset: {},
     style: {},
@@ -143,6 +149,7 @@ function page(corrupt = false) {
   class MockViewer {
     constructor() {
       viewer = this;
+      this.showROI = true;
     }
     setImage(i) {
       this.image = i;
@@ -273,8 +280,10 @@ test("error releases controls and retry submits same file", async () => {
   await tick();
   assert.equal(ui.get("retry").hidden, false);
   assert.equal(ui.get("error-message").textContent, "Busy");
+  assert.equal(ui.get("result-placeholder").hidden, true);
   ui.get("retry").click();
   assert.equal(ui.requests.length, 2);
+  assert.equal(ui.get("result-placeholder").hidden, false);
   ui.get("clear-file").click();
 });
 test("invalid response never reveals downloads", async () => {
@@ -292,18 +301,76 @@ test("busy upload ignores another input", async () => {
   assert.equal(ui.requests.length, 1);
   ui.get("clear-file").click();
 });
-test("ROI and views never change mask download; focus uses result bounds", async () => {
+test("ROI and view toggles keep legend slots and the raw mask download", async () => {
   const ui = page();
   await ui.select(image("a.png"));
   const r = result("raw");
   ui.requests[0].respond({ ...r, roi: r.findings_bounds });
   await tick();
   const href = ui.get("download-mask").href;
+  const checkbox = ui.get("show-roi");
+  assert.equal(ui.viewer.showROI, true);
+  assert.equal(checkbox.checked, true);
+  assert.equal(checkbox.disabled, false);
+  assert.equal(ui.get("viewer-legend").hidden, false);
+  assert.equal(ui.get("mask-legend").style.visibility, "visible");
+  assert.equal(ui.get("roi-legend").style.visibility, "visible");
+  for (const checked of [false, true]) {
+    checkbox.checked = checked;
+    checkbox.emit("change");
+    assert.equal(ui.viewer.showROI, checked);
+    assert.equal(ui.get("roi-legend").style.visibility, checked ? "visible" : "hidden");
+    assert.equal(ui.get("mask-legend").style.visibility, "visible");
+    assert.equal(ui.get("viewer-legend").hidden, false);
+    assert.equal(ui.get("download-mask").href, href);
+  }
+  assert.equal(ui.get("focus-roi"), undefined);
+  assert.equal(ui.get("technical-info"), undefined);
+  ui.views[0].click();
+  assert.equal(ui.get("viewer-legend").hidden, false);
+  assert.equal(ui.get("mask-legend").style.visibility, "hidden");
+  assert.equal(ui.get("roi-legend").style.visibility, "visible");
+  for (const checked of [false, true]) {
+    checkbox.checked = checked;
+    checkbox.emit("change");
+    assert.equal(ui.get("roi-legend").style.visibility, checked ? "visible" : "hidden");
+    assert.equal(ui.get("viewer-legend").hidden, false);
+    assert.equal(ui.get("mask-legend").style.visibility, "hidden");
+  }
   ui.views[2].click();
-  assert.equal(ui.get("show-roi").disabled, true);
+  assert.equal(checkbox.disabled, true);
+  assert.equal(ui.get("viewer-legend").hidden, false);
+  assert.equal(ui.get("roi-legend").style.visibility, "hidden");
+  assert.equal(ui.get("mask-legend").style.visibility, "hidden");
+  assert.equal(ui.get("roi-legend").hidden, false);
+  assert.equal(ui.get("mask-legend").hidden, false);
   ui.get("focus-findings").click();
+  assert.equal(checkbox.disabled, false);
+  assert.equal(ui.viewer.view, "overlay");
+  assert.equal(ui.get("viewer-legend").hidden, false);
+  assert.equal(ui.get("mask-legend").style.visibility, "visible");
+  assert.equal(ui.get("roi-legend").style.visibility, "visible");
   assert.deepEqual(ui.viewer.focused, r.findings_bounds);
   assert.equal(ui.get("download-mask").href, href);
+});
+test("ROI frame control is disabled when the result has no ROI", async () => {
+  const ui = page();
+  await ui.select(image("a.png"));
+  ui.requests[0].respond(result("raw"));
+  await tick();
+  assert.equal(ui.get("show-roi").disabled, true);
+  assert.equal(ui.get("roi-legend").style.visibility, "hidden");
+  assert.equal(ui.get("mask-legend").style.visibility, "visible");
+  assert.equal(ui.get("viewer-legend").hidden, false);
+  ui.views[0].click();
+  assert.equal(ui.get("roi-legend").style.visibility, "hidden");
+  assert.equal(ui.get("mask-legend").style.visibility, "hidden");
+  assert.equal(ui.get("viewer-legend").hidden, false);
+  ui.views[2].click();
+  assert.equal(ui.get("roi-legend").style.visibility, "hidden");
+  assert.equal(ui.get("mask-legend").style.visibility, "hidden");
+  assert.equal(ui.get("viewer-legend").hidden, false);
+  assert.equal(ui.get("download-mask").href, "data:image/png;base64,raw");
 });
 test("non-ai cannot hide a nonempty mask", () => {
   const s = N.summary({
@@ -313,6 +380,8 @@ test("non-ai cannot hide a nonempty mask", () => {
   });
   assert.equal(s.positive, true);
   assert.equal(s.disagreement, true);
+  assert.match(s.note, /ИИ-редактирование не подтверждено/);
+  assert.doesNotMatch(s.note, /сегментатор|классификатор|ROI/i);
 });
 test("empty classifier view is unavailable, not authentic", () => {
   const s = N.summary({
@@ -320,6 +389,7 @@ test("empty classifier view is unavailable, not authentic", () => {
     edit_source: { label: "non-ai", empty_view: true },
   });
   assert.equal(s.attribution, "Не удалось определить");
+  assert.match(s.note, /не подтверждает отсутствие правки/);
   assert.equal(s.probabilities, null);
 });
 test("empty mask explains that attribution is not applicable", () => {
@@ -333,10 +403,29 @@ test("empty mask explains that attribution is not applicable", () => {
   ]) {
     const s = N.summary({ area_fraction: 0, edit_source: source });
     assert.equal(s.attribution, "Способ изменения не определяется");
-    assert.equal(s.note, "Модель не выделила подозрительных областей.");
+    assert.equal(s.note, "");
+    assert.match(s.description, /не подтверждает подлинность/);
     assert.equal(s.probabilities, null);
     assert.equal(s.disagreement, false);
   }
+});
+test("ordinary findings avoid redundant explanations and keep probability details collapsed", async () => {
+  const ui = page();
+  await ui.select(image("a.png"));
+  ui.requests[0].respond({
+    ...result("raw"),
+    edit_source: {
+      label: "ps",
+      probabilities: { ps: 1, flux1dev: 0, flux1filldev: 0, "non-ai": 0 },
+    },
+  });
+  await tick();
+  assert.equal(ui.get("result-description"), undefined);
+  assert.equal(ui.get("attribution-note").hidden, true);
+  assert.equal(ui.get("edit-source").textContent, "Редактирование в Photoshop");
+  assert.equal(ui.get("probability-details").hidden, false);
+  assert.equal(ui.get("probability-details").open, false);
+  assert.equal(ui.get("class-probabilities").children.length, 4);
 });
 test("probabilities need all four finite normalized values", () => {
   assert.equal(
@@ -371,6 +460,90 @@ test("camera fit and focus preserve native bounds and clamp zoom", () => {
     N.validBox({ x: 1020, y: 0, width: 20, height: 1 }, 1024, 680),
     false,
   );
+});
+function realViewer() {
+  const canvas = element();
+  const bounds = { left: 30, top: 40, width: 800, height: 600 };
+  const context = Object.fromEntries(
+    ["setTransform", "clearRect", "save", "drawImage", "restore"].map((name) => [
+      name,
+      () => {},
+    ]),
+  );
+  canvas.getContext = () => context;
+  canvas.getBoundingClientRect = () => bounds;
+  const wheelOptions = [];
+  const listen = canvas.addEventListener;
+  canvas.addEventListener = (type, callback, options) => {
+    listen(type, callback);
+    if (type === "wheel") wheelOptions.push(options);
+  };
+  const window = { devicePixelRatio: 1 };
+  runInNewContext(readFileSync(join(__dirname, "../frontend/viewer.js"), "utf8"), {
+    window,
+    ResizeObserver: class {
+      observe() {}
+    },
+  });
+  const zooms = [];
+  const viewer = new window.NonSlop.Viewer(canvas, (zoom) => zooms.push(zoom));
+  return { viewer, canvas, bounds, zooms, wheelOptions };
+}
+test("fitted image size stays unchanged while zoom starts and resets at 100 percent", () => {
+  const { viewer, bounds, zooms } = realViewer();
+  viewer.setImage({ naturalWidth: 3000, naturalHeight: 2000 });
+  assert.equal(viewer.camera.scale, 776 / 3000);
+  assert.equal(zooms.at(-1), 100);
+  viewer.zoom(1.25);
+  assert.equal(zooms.at(-1), 125);
+  viewer.fit();
+  assert.equal(zooms.at(-1), 100);
+  bounds.width = 640;
+  bounds.height = 480;
+  viewer.resize();
+  assert.equal(viewer.camera.scale, 616 / 3000);
+  assert.equal(zooms.at(-1), 100);
+});
+test("trackpad pinch zooms around the cursor and cancels browser zoom", () => {
+  const { viewer, canvas, bounds, wheelOptions } = realViewer();
+  viewer.setImage({ naturalWidth: 3000, naturalHeight: 2000 });
+  viewer.zoom(2);
+  const c = viewer.camera;
+  const start = c.scale;
+  const point = [(320 - c.x) / c.scale, (240 - c.y) / c.scale];
+  let prevented = 0;
+  const wheel = {
+    ctrlKey: true,
+    deltaY: -10,
+    clientX: bounds.left + 320,
+    clientY: bounds.top + 240,
+    preventDefault() { prevented++; },
+  };
+  assert.equal(wheelOptions[0].passive, false);
+  canvas.emit("wheel", wheel);
+  assert.equal(prevented, 1);
+  assert.ok(Math.abs(c.scale / start - Math.exp(0.1)) < 1e-12);
+  assert.ok(Math.abs((320 - c.x) / c.scale - point[0]) < 1e-9);
+  assert.ok(Math.abs((240 - c.y) / c.scale - point[1]) < 1e-9);
+  canvas.emit("wheel", { ...wheel, deltaY: 10 });
+  assert.equal(prevented, 2);
+  assert.ok(Math.abs(c.scale - start) < 1e-12);
+  canvas.emit("wheel", { ...wheel, ctrlKey: false, deltaY: -100 });
+  assert.equal(prevented, 3);
+  assert.ok(Math.abs(c.scale / start - Math.exp(0.2)) < 1e-12);
+});
+test("wheel and pinch leave browser behavior alone without an image", () => {
+  const { viewer, canvas, zooms } = realViewer();
+  let prevented = false;
+  for (const ctrlKey of [false, true])
+    canvas.emit("wheel", {
+      ctrlKey,
+      deltaY: -100,
+      preventDefault() { prevented = true; },
+    });
+  assert.equal(prevented, false);
+  assert.equal(viewer.camera.scale, 1);
+  assert.deepEqual(zooms, []);
 });
 test("PDF export embeds images and Cyrillic font with no external requests", async () => {
   const calls = [],
