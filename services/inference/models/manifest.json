@@ -1,0 +1,126 @@
+{
+  "selected_run": "roi_soup_big_nogate",
+  "source_host": "hse-hpc",
+  "source_directory": "/scratch/ws/aaturevich-aic/work_omp/code",
+  "source_zip": {
+    "name": "roi_soup_sel_source.zip",
+    "bytes": 22141,
+    "sha256": "18ebc3ec53504577bd68aa3ecc289189c44e04ba8a8ba176924e8253c5311be2"
+  },
+  "files": [
+    {
+      "path": "aic/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "aic/data.py",
+      "bytes": 31256,
+      "sha256": "10206b8e8c80466efadebe3a66bcac2d29ff8e0620d943fb5300cbb1ea2560c5"
+    },
+    {
+      "path": "aic/model.py",
+      "bytes": 16646,
+      "sha256": "594e2682302c21d71a168f05bf2228c65a1fbb046b9081d30d1079828022087b"
+    },
+    {
+      "path": "aic/predict_roi.py",
+      "bytes": 4586,
+      "sha256": "613419f8725824f8b5615e27df8ab76ec5c628b78cc898e901d3a65c6508bd96"
+    },
+    {
+      "path": "aic/roi.py",
+      "bytes": 7111,
+      "sha256": "cc4bca92c69cce30b49b6404b1bb9cdd7b90aa4cc7110f51867ce4f684fe4d5d"
+    },
+    {
+      "path": "aic/sources.py",
+      "bytes": 2803,
+      "sha256": "e5620f862e5d0135cd9fa37b3e02f75573de7986a6f9ad21a775a6f6b8e4bb11"
+    },
+    {
+      "path": "policy.json",
+      "bytes": 4922,
+      "sha256": "2423937d39d60ea82b73e1fb8dbbd2994f42b1fec870e7d3bd5aea5643e78e3d"
+    },
+    {
+      "path": "runtime_versions.json",
+      "bytes": 174,
+      "sha256": "0e457f70091c9d4a4f861b15bc2be664668a3d32bda9b189a9ae8337b00284e6"
+    }
+  ],
+  "checkpoints": {
+    "A": {
+      "name": "A.pth",
+      "bytes": 126480814,
+      "sha256": "19b10a19b5da9f8b402c8fb078f3ab6c70f09677667b90d9d429b10c3d4b43dd",
+      "weight_source": "ema",
+      "server_path": "/scratch/ws/aaturevich-aic/work_omp/stage_h1/base_A.pth"
+    },
+    "B": {
+      "name": "B.pth",
+      "bytes": 126346414,
+      "sha256": "cfbbb9ee6eefb6307f4c411843f466339e3555ec64637b539590c58cb1f1505e",
+      "weight_source": "ema",
+      "server_path": "/scratch/ws/aaturevich-aic/work_omp/stage_h1/base_B.pth"
+    }
+  },
+  "policy": {
+    "select": "mass",
+    "fuse": "replace",
+    "mask_t": 0.6,
+    "mask_t_out": 0.55,
+    "cls_t": 0.0
+  },
+  "sizes": [
+    448,
+    384
+  ],
+  "input": "RGB uint8, [0,1] tensor; normalization inside model",
+  "interpolation": "INTER_CUBIC for A RGB, INTER_LINEAR for probability maps; native unscaled B crop",
+  "validation_aic": 0.9206,
+  "strict_gflops": 95.1305,
+  "h100_latency_measured": false,
+  "cuda_precision": "float16",
+  "cuda_graphs": true,
+  "soup_members": [
+    "nano",
+    "syn",
+    "rsz",
+    "div",
+    "seed2",
+    "fit",
+    "s2f50",
+    "small",
+    "nanorsz",
+    "nano2",
+    "rsz2",
+    "nanorsz2",
+    "div3",
+    "nano3",
+    "fit_nano2",
+    "lr1e4",
+    "nanorsz_lr1e4",
+    "nano_lr1e4",
+    "rsz_lr1e4",
+    "div_lr1e4s",
+    "div_lr2e4"
+  ],
+  "saved_submission": {
+    "name": "roi_soup_big_nogate.zip",
+    "server_path": "/scratch/ws/aaturevich-aic/submissions_omp/roi_soup_big_nogate.zip",
+    "bytes": 1717475,
+    "sha256": "10f92b779b9b69cba7861e75cbe02b05ab51526112a747478a1309457db6b63c"
+  },
+  "original_runtime": {
+    "torch": "2.5.1+cu121",
+    "timm": "1.0.24",
+    "segmentation_models_pytorch": "0.5.0",
+    "Pillow": "12.0.0",
+    "numpy": "2.2.6",
+    "opencv_python_headless": "4.10.0.84"
+  },
+  "leaderboard_score": 0.7926769821286375,
+  "checkpoint_provenance": "Saved reconstruction of the 21-member soup_big, verified from stage_h1.sh, final.sh and member paths embedded in both checkpoints. Original runs_omp/soup_big directory was removed.",
+  "source_note": "Runtime aic/model.py and aic/roi.py are byte-identical to the saved soup_sel source archive; use this manifest ROI policy for soup_big."
+}

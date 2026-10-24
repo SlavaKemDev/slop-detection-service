@@ -1,0 +1,9 @@
+services:
+  inference:
+    platform: linux/amd64
+    build:
+      args:
+        TORCH_VARIANT: cuda
+    environment:
+      DEVICE: cuda
+    gpus: all

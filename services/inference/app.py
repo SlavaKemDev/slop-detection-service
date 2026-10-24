@@ -1,0 +1,339 @@
+"""Internal model service: one loaded A/B pipeline, one prediction at a time."""
+import asyncio
+import base64
+import io
+import json
+import logging
+import os
+import re
+import time
+import uuid
+import warnings
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from functools import partial
+from pathlib import Path
+
+import numpy as np
+from fastapi import FastAPI, HTTPException, UploadFile
+from PIL import Image, ImageOps, UnidentifiedImageError
+from starlette.concurrency import run_in_threadpool
+
+from services.common.http import MAX_UPLOAD, UploadLimit
+
+MAX_PIXELS = 16_000_000
+QUEUE_SIZE = 100
+RESULT_TTL = 300
+CLEANUP_INTERVAL = 1
+MAX_RESULT_BYTES = 512 * 1024 * 1024
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+log = logging.getLogger(__name__)
+
+
+def decode_image(data: bytes) -> Image.Image:
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data)) as image:
+                if image.format not in {"JPEG", "MPO", "PNG", "WEBP"}:
+                    raise HTTPException(415, "Поддерживаются JPEG, PNG и WebP.")
+                if image.width * image.height > MAX_PIXELS:
+                    raise HTTPException(413, f"Изображение должно содержать не более {round(MAX_PIXELS / 1_000_000)} мегапикселей.")
+                # HDR JPEGs are MPO: read the primary image, not the auxiliary gain map.
+                if image.format != "MPO" and getattr(image, "n_frames", 1) != 1:
+                    raise HTTPException(415, "Загрузите статичное изображение без анимации.")
+                return ImageOps.exif_transpose(image).convert("RGB")
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise HTTPException(413, "Изображение должно содержать не более 16 мегапикселей.")
+    except (UnidentifiedImageError, OSError, ValueError):
+        raise HTTPException(422, "Не удалось прочитать изображение. Загрузите корректный JPEG, PNG или WebP.")
+
+
+def png_base64(image: Image.Image) -> str:
+    with io.BytesIO() as stream:
+        image.save(stream, format="PNG")
+        return base64.b64encode(stream.getvalue()).decode("ascii")
+
+
+def prediction_result(image, prediction, detector) -> dict:
+    mask = prediction.mask
+    selected = mask != 0
+    area_fraction = float(selected.mean())
+    manipulated = bool(selected.any()) and (prediction.edit_source or {}).get("label") != "non-ai"
+    overlay = np.array(image)
+    overlay[selected] = np.round(overlay[selected] * 0.5 + np.array([59, 130, 246]) * 0.5).astype(np.uint8)
+    return {
+        "manipulated": manipulated,
+        "area_fraction": area_fraction,
+        "width": image.width,
+        "height": image.height,
+        "inference_ms": round(prediction.inference_ms, 1),
+        "device": detector.device,
+        "model": detector.model_name,
+        "edit_source": prediction.edit_source,
+        "roi": dict(zip(("x", "y", "width", "height"), prediction.roi)) if prediction.roi is not None else None,
+        "mask_base64": png_base64(Image.fromarray(mask)),
+        "overlay_base64": png_base64(Image.fromarray(overlay)),
+        "original_base64": None,
+    }
+
+
+async def finish_thread(awaitable):
+    # A cancelled HTTP request must not unlink an upload while its thread is still writing.
+    task = asyncio.ensure_future(awaitable)
+    cancelled = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as error:
+            cancelled = error
+        except Exception:
+            break
+    if cancelled is not None:
+        if not task.cancelled():
+            task.exception()
+        raise cancelled
+    return task.result()
+
+
+def save_input(source, path):
+    size = 0
+    with path.open("xb") as stream:
+        while chunk := source.read(1024 * 1024):
+            size += len(chunk)
+            if size > MAX_UPLOAD:
+                raise HTTPException(413, "Максимальный размер файла - 20 МБ.")
+            stream.write(chunk)
+    if not size:
+        raise HTTPException(422, "Выберите непустое изображение.")
+    return size
+
+
+def process_job(input_path, result_path, detector):
+    image = decode_image(input_path.read_bytes())
+    result = prediction_result(image, detector.predict(image), detector)
+    with result_path.open("w", encoding="utf-8") as stream:
+        json.dump(result, stream, ensure_ascii=False)
+    return result_path.stat().st_size
+
+
+def remove_file(path):
+    try:
+        path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        log.exception("Cannot remove file %s", path)
+        return False
+
+
+async def cleanup_loop(app):
+    while True:
+        finished = sorted(
+            ((job_id, job) for job_id, job in app.state.jobs.items()
+             if job["status"] in {"done", "error"}),
+            key=lambda item: item[1]["finished_at"],
+        )
+        count = len(finished)
+        size = sum(job.get("result_size", 0) for _, job in finished)
+        now = time.monotonic()
+        for job_id, job in finished:
+            if (now - job["finished_at"] < RESULT_TTL
+                    and count <= QUEUE_SIZE and size <= MAX_RESULT_BYTES):
+                break
+            removed = await finish_thread(run_in_threadpool(
+                remove_file, app.state.jobs_dir / job_id))
+            removed_result = await finish_thread(run_in_threadpool(
+                remove_file, app.state.jobs_dir / f"{job_id}.json"))
+            if removed and removed_result:
+                app.state.jobs.pop(job_id, None)
+                count -= 1
+                size -= job.get("result_size", 0)
+        try:
+            await asyncio.wait_for(app.state.cleanup_event.wait(), CLEANUP_INTERVAL)
+        except asyncio.TimeoutError:
+            pass
+        app.state.cleanup_event.clear()
+
+
+async def worker(app: FastAPI):
+    while True:
+        job_id = await app.state.queue.get()
+        try:
+            if job_id is None:
+                return
+            app.state.dequeued_count += 1
+            job = app.state.jobs.get(job_id)
+            if job is None:
+                log.warning("Job %s not found", job_id)
+                continue
+            input_path = app.state.jobs_dir / job_id
+            result_path = app.state.jobs_dir / f"{job_id}.json"
+            try:
+                if not app.state.accepting:
+                    raise HTTPException(503, "Сервис останавливается. Отправьте изображение повторно.")
+                job["status"] = "running"
+                size = await finish_thread(asyncio.get_running_loop().run_in_executor(
+                    app.state.executor, process_job,
+                    input_path, result_path, app.state.detector))
+                job.update(status="done", result_path=result_path, result_size=size)
+            except HTTPException as error:
+                job.update(status="error", error=error.detail, error_status=error.status_code)
+            except Exception:
+                log.exception("Error processing job %s", job_id)
+                job.update(status="error", error="Не удалось выполнить проверку.", error_status=500)
+            finally:
+                job["finished_at"] = time.monotonic()
+                app.state.cleanup_event.set()
+                if job["status"] == "error":
+                    await finish_thread(run_in_threadpool(remove_file, result_path))
+        finally:
+            try:
+                if job_id is not None:
+                    await finish_thread(run_in_threadpool(
+                        remove_file, app.state.jobs_dir / job_id))
+            finally:
+                if job_id is not None:
+                    app.state.inflight -= 1
+                app.state.queue.task_done()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    from .detector import Detector
+
+    app.state.jobs_dir = Path(os.environ.get("JOBS_DIR", "/data/jobs"))
+    app.state.jobs_dir.mkdir(parents=True, exist_ok=True)
+    # shortcut: jobs belong to one inference process; use persistent coordination before adding replicas.
+    for path in app.state.jobs_dir.iterdir():
+        if re.fullmatch(r"[0-9a-f]{32}(?:\.json)?", path.name) and path.is_file():
+            remove_file(path)
+    app.state.jobs = {}
+    app.state.queue = asyncio.Queue(maxsize=QUEUE_SIZE)
+    app.state.enqueued_count = 0
+    app.state.dequeued_count = 0
+    app.state.inflight = 0
+    app.state.submitting = set()
+    app.state.accepting = True
+    app.state.cleanup_event = asyncio.Event()
+    app.state.executor = ThreadPoolExecutor(max_workers=1)
+    app.state.cleaner = asyncio.create_task(cleanup_loop(app))
+    app.state.worker = asyncio.create_task(worker(app))
+    try:
+        models = Path(__file__).resolve().parent / "models"
+        app.state.detector = await finish_thread(asyncio.get_running_loop().run_in_executor(
+            app.state.executor,
+            partial(Detector, Path(os.environ.get("MODEL_PATH", models / "A.pth")),
+                    os.environ.get("DEVICE", "auto"),
+                    classifier_checkpoint=Path(os.environ.get(
+                        "EDIT_SOURCE_MODEL_PATH", models / "edit_source/best.pth")))))
+        yield
+    finally:
+        app.state.accepting = False
+        if app.state.submitting:
+            await asyncio.gather(*app.state.submitting, return_exceptions=True)
+        try:
+            if not app.state.worker.done():
+                await app.state.queue.put(None)
+            await app.state.worker
+        finally:
+            app.state.cleaner.cancel()
+            try:
+                await app.state.cleaner
+            except asyncio.CancelledError:
+                pass
+            finally:
+                app.state.executor.shutdown(wait=True)
+
+
+app = FastAPI(title="NonSlop - Inference", version="0.1.0", lifespan=lifespan)
+app.add_middleware(UploadLimit)
+
+
+@app.get("/health")
+async def health():
+    if not app.state.accepting or app.state.worker.done() or app.state.cleaner.done():
+        raise HTTPException(503, "Обработчик недоступен.")
+    detector = app.state.detector
+    return {
+        "status": "ok",
+        "device": detector.device,
+        "model": detector.model_name,
+        "precision": detector.precision,
+        "checkpoint_sha256": detector.checkpoint_sha256,
+        "edit_source_model": detector.edit_source_model_name,
+        "edit_source_checkpoint_sha256": detector.edit_source_checkpoint_sha256,
+        "edit_source_classes": detector.edit_source_classes
+    }
+
+
+@app.post("/analyze", status_code=202)
+async def analyze(file: UploadFile):
+    if not app.state.accepting or app.state.worker.done() or app.state.cleaner.done():
+        await file.close()
+        raise HTTPException(503, "Обработчик недоступен.")
+    if app.state.inflight >= QUEUE_SIZE:
+        await file.close()
+        raise HTTPException(429, "Очередь заполнена. Повторите позже.", headers={"Retry-After": "2"})
+    if (len(app.state.jobs) >= QUEUE_SIZE * 2
+            or sum(job.get("result_size", 0) for job in app.state.jobs.values()) >= MAX_RESULT_BYTES):
+        await file.close()
+        raise HTTPException(503, "Хранилище результатов заполнено. Повторите позже.")
+
+    app.state.inflight += 1
+    submitting = asyncio.current_task()
+    app.state.submitting.add(submitting)
+    job_id = uuid.uuid4().hex
+    input_path = app.state.jobs_dir / job_id
+    enqueued = False
+    try:
+        size = await finish_thread(run_in_threadpool(save_input, file.file, input_path))
+        app.state.jobs[job_id] = {
+            "status": "pending",
+            "ticket": app.state.enqueued_count + 1,
+            "file_name": file.filename,
+            "file_size": size,
+        }
+        app.state.queue.put_nowait(job_id)
+        app.state.enqueued_count += 1
+        enqueued = True
+        return {"job_id": job_id}
+    except asyncio.QueueFull:
+        raise HTTPException(429, "Очередь заполнена. Повторите позже.", headers={"Retry-After": "2"})
+    except OSError:
+        log.exception("Cannot save upload %s", job_id)
+        raise HTTPException(503, "Не удалось сохранить изображение. Повторите позже.")
+    finally:
+        try:
+            if not enqueued:
+                app.state.jobs.pop(job_id, None)
+                await finish_thread(run_in_threadpool(remove_file, input_path))
+        finally:
+            if not enqueued:
+                app.state.inflight -= 1
+            app.state.submitting.discard(submitting)
+            await file.close()
+
+
+@app.get("/jobs/{job_id}")
+async def get_job(job_id: str):
+    job = app.state.jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, "Задание не найдено.")
+
+    response = {"job_id": job_id, "status": job["status"], "queue_position": None}
+
+    if job["status"] == "pending":
+        response["queue_position"] = job["ticket"] - app.state.dequeued_count
+    elif job["status"] == "running":
+        response["queue_position"] = 0
+    elif job["status"] == "done":
+        try:
+            payload = await run_in_threadpool(job["result_path"].read_text, encoding="utf-8")
+            response["result"] = await run_in_threadpool(json.loads, payload)
+        except FileNotFoundError:
+            raise HTTPException(410, "Результат больше недоступен.")
+    elif job["status"] == "error":
+        response["error"] = job["error"]
+        response["error_status"] = job["error_status"]
+
+    return response

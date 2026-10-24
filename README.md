@@ -1,0 +1,83 @@
+# NonSlop
+
+Сервис находит измененные области изображения и определяет способ правки:
+`ps`, `flux1dev`, `flux1filldev` или `non-ai`. Показывает наложение и позволяет
+скачать PNG-маску. Принимает JPEG, PNG и WebP до 20 МиБ.
+
+## Как работает
+
+```text
+Браузер -> web (nginx) -> api (FastAPI) -> inference (PyTorch)
+```
+
+Модель A анализирует весь кадр в 448x448 и выбирает квадрат 384x384 для
+уточнения моделью B. MobileNet объединяет маскированный ROI с признаками B
+и определяет способ изменения. Веса загружаются один раз.
+Релизы указаны в `services/inference/models/`.
+
+## Подготовка
+
+Нужен Docker с Compose >= 2.30. Команды выполняются из корня репозитория.
+Архив исходников и три файла весов передаются отдельно. Разместите их по
+путям из команды и один раз подготовьте модель через Docker:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/app" -w /app \
+  python:3.11-slim python -m services.inference.prepare_model \
+  services/inference/artifacts/roi_soup_sel_source.zip \
+  services/inference/models/A.pth services/inference/models/B.pth \
+  --classifier services/inference/models/edit_source/best.pth
+```
+
+Скрипт проверяет контрольные суммы и извлекает код модели.
+Веса монтируются в контейнер только для чтения.
+
+## CPU: Linux и macOS
+
+```bash
+docker compose up --build -d
+```
+
+Интерфейс: [localhost:8080](http://localhost:8080). Дождитесь загрузки моделей.
+
+## CUDA: NVIDIA
+
+Нужны Linux x86_64, драйвер NVIDIA и NVIDIA Container Toolkit.
+
+```bash
+docker compose -f compose.yaml -f compose.cuda.yaml up --build -d
+```
+
+## MPS: Apple Silicon
+
+MPS недоступен внутри Linux-контейнеров Docker Desktop
+([ограничение Docker](https://docs.docker.com/desktop/features/gpu/)).
+Полностью Docker-запуск на Mac использует CPU. Для MPS доступен гибрид:
+web и API в Docker, inference нативно в macOS.
+
+Для MPS-worker нужен Python 3.11 (arm64). В первом терминале:
+
+```bash
+python3.11 -m venv .venv
+.venv/bin/python -m pip install torch==2.5.1 torchvision==0.20.1 -r services/inference/requirements.txt
+PYTHONPATH=services/inference/model_code DEVICE=mps JOBS_DIR="$PWD/.jobs" \
+  .venv/bin/python -m uvicorn services.inference.app:app --host 127.0.0.1 --port 8001
+```
+
+Во втором терминале:
+
+```bash
+docker compose -f compose.yaml -f compose.mps.yaml up --build -d
+```
+
+## Проверка и остановка
+
+```bash
+curl http://localhost:8080/api/health
+docker compose logs -f
+docker compose down
+```
+
+`device` в ответе health показывает выбранное устройство. Перед сменой режима
+остановите текущий Docker-стек. Для CUDA/MPS добавляйте к командам Compose те же
+`-f`, что при запуске; нативный MPS-worker останавливается через Ctrl+C.
