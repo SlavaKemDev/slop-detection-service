@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
 from services.common.http import MAX_UPLOAD, UploadLimit
+from services.common.explanation import describe_mask
 
 MAX_PIXELS = 24_000_000
 QUEUE_SIZE = 100
@@ -120,6 +121,7 @@ def prediction_result(image, prediction, detector) -> dict:
     mask = prediction.mask
     selected = mask != 0
     area_fraction = float(selected.mean())
+    region_metadata = mask_regions(selected)
     manipulated = area_fraction >= 0.01
     attribution = prediction.edit_source or {}
     attribution_status = ("unavailable" if not manipulated or not attribution or attribution.get("empty_view")
@@ -140,7 +142,8 @@ def prediction_result(image, prediction, detector) -> dict:
         "attribution_status": attribution_status,
         "edit_source_model": getattr(detector, "edit_source_model_name", None),
         "checkpoint_sha256": getattr(detector, "checkpoint_sha256", None),
-        **mask_regions(selected),
+        **region_metadata,
+        "explanation": describe_mask(region_metadata, image.width, image.height, area_fraction),
         "roi": dict(zip(("x", "y", "width", "height"), prediction.roi)) if prediction.roi is not None else None,
         "mask_base64": png_base64(Image.fromarray(mask)),
         "overlay_base64": png_base64(Image.fromarray(overlay)),

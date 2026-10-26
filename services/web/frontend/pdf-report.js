@@ -51,9 +51,6 @@
       text("NonSlop / " + title, 18, 20, 17);
       doc.setDrawColor(220, 228, 237);
       doc.line(18, 25, 192, 25);
-      doc.setTextColor(82, 100, 120);
-      text("Прогноз модели; порог площади изменений - 1%", 18, 283, 8);
-      text(number + " / 2", 181, 283, 8, 15);
       doc.setTextColor(30, 41, 59);
     }
     function picture(image, title, top) {
@@ -133,6 +130,42 @@
       263,
       8,
     );
+    const explanation = data.explanation;
+    if (explanation?.version === 1) {
+      let nextY;
+      const newExplanationPage = () => {
+        doc.addPage();
+        heading("Объяснение находок");
+        nextY = 36;
+      };
+      const flow = (value, size = 10) => {
+        doc.setFontSize(size);
+        for (const line of doc.splitTextToSize(String(value), 174)) {
+          if (nextY + size * 0.46 > 260) newExplanationPage();
+          doc.setFontSize(size);
+          doc.text(line, 18, nextY);
+          nextY += size * 0.46;
+        }
+        nextY += 4;
+      };
+      newExplanationPage();
+      flow(explanation.summary, 12);
+      flow(explanation.caveat, 9);
+      flow(explanation.location_method, 9);
+      for (const region of explanation.regions || []) flow(region.text);
+      if (explanation.total_count > explanation.listed_count)
+        flow(
+          `Описаны ${explanation.listed_count} крупнейших областей из ${explanation.total_count}. Полная маска сохраняет все выделения.`,
+          9,
+        );
+    }
+    const pages = doc.getNumberOfPages();
+    for (let page = 1; page <= pages; page++) {
+      doc.setPage(page);
+      doc.setTextColor(82, 100, 120);
+      text("Прогноз модели; порог площади изменений - 1%", 18, 283, 8);
+      text(page + " / " + pages, 178, 283, 8, 20);
+    }
     return doc.output("blob");
   }
   root.NonSlopPDF = { create };

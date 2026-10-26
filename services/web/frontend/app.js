@@ -50,6 +50,9 @@ function resetResult() {
   $("display-options").hidden = true;
   $("viewer-legend").hidden = true;
   $("regions").replaceChildren();
+  $("explanation-panel").hidden = true;
+  $("explanation-summary").textContent = "";
+  $("explanation-caveat").textContent = "";
   $("class-probabilities").replaceChildren();
   $("probability-details").open = false;
   $("download-mask").removeAttribute("href");
@@ -87,8 +90,7 @@ function setView(view) {
   $("roi-legend").disabled = mask || !viewer.roi;
   $("roi-legend").setAttribute("aria-pressed", String(viewer.showROI));
   $("mask-legend").style.visibility = mask || original ? "hidden" : "visible";
-  $("roi-legend").style.visibility =
-    mask || !viewer.roi ? "hidden" : "visible";
+  $("roi-legend").style.visibility = mask || !viewer.roi ? "hidden" : "visible";
   $("viewer-legend").hidden = !result;
   viewer.draw();
 }
@@ -110,7 +112,9 @@ async function selectFile(candidate) {
       return;
     }
     if (preview.naturalWidth * preview.naturalHeight > MAX_PIXELS)
-      throw new Error(`Изображение должно содержать не более ${MAX_PIXELS / 1_000_000} мегапикселей.`);
+      throw new Error(
+        `Изображение должно содержать не более ${MAX_PIXELS / 1_000_000} мегапикселей.`,
+      );
     if (originalURL) URL.revokeObjectURL(originalURL);
     originalURL = url;
     file = candidate;
@@ -156,6 +160,29 @@ function regionButtons(data) {
       name.textContent = "Область " + (index + 1);
       area.textContent = N.percent(region.pixels / (data.width * data.height));
       button.append(name, area);
+      const description =
+        data.explanation?.version === 1
+          ? data.explanation.regions?.find((item) => item.index === index)
+          : null;
+      if (description) {
+        const copy = document.createElement("span");
+        copy.className = "region-copy";
+        const location = document.createElement("span");
+        location.className = "region-location";
+        location.textContent = description.location;
+        copy.append(name, area, location);
+        button.replaceChildren(copy);
+        if (typeof viewer.regionPreview === "function") {
+          const thumbnail = document.createElement("img");
+          thumbnail.src = viewer.regionPreview(region);
+          thumbnail.alt = "";
+          button.replaceChildren(thumbnail, copy);
+        }
+        button.setAttribute(
+          "aria-label",
+          description.text + " Приблизить область.",
+        );
+      }
       button.addEventListener("click", () => {
         container
           .querySelectorAll("button")
@@ -199,6 +226,16 @@ function renderAttribution(data) {
 }
 function renderResult(data) {
   renderAttribution(data);
+  const explanation = data.explanation;
+  const hasExplanation =
+    explanation?.version === 1 && typeof explanation.summary === "string";
+  $("explanation-panel").hidden = !hasExplanation;
+  $("explanation-summary").textContent = hasExplanation
+    ? explanation.summary
+    : "";
+  $("explanation-caveat").textContent = hasExplanation
+    ? explanation.caveat + " " + explanation.location_method
+    : "";
   regionButtons(data);
   $("area-value").textContent = N.percent(data.area_fraction);
   $("region-count").textContent = Number.isInteger(data.region_count)

@@ -497,10 +497,39 @@ details[open] > summary {
 .region-section {
   margin-top: 8px;
 }
+.explanation-panel {
+  margin: 16px 0;
+  padding: 14px;
+  background: #f3f6fa;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+.explanation-panel h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+.explanation-panel p {
+  margin: 0 0 8px;
+  line-height: 1.55;
+}
+.region-item img {
+  width: 72px;
+  height: 54px;
+  object-fit: contain;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.region-copy {
+  display: grid;
+  gap: 2px;
+}
+.region-location {
+  font-size: 12px;
+}
 .regions {
   display: grid;
   gap: 6px;
-  max-height: 108px;
+  max-height: 240px;
   overflow-y: auto;
 }
 .region-item {
@@ -521,7 +550,7 @@ details[open] > summary {
 }
 .region-item span:last-child {
   color: var(--muted);
-  white-space: nowrap;
+  white-space: normal;
 }
 .attribution-section {
   margin-top: 16px;

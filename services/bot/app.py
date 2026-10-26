@@ -138,6 +138,15 @@ def format_result(result: dict) -> str:
     lines = [f"# {verdict}", f"**Область возможных изменений:** {percent} %",
              "<footer>Результат - прогноз модели. Площадь маски не означает вероятность генерации.</footer>"]
     source = result.get("edit_source") or {}
+    explanation = result.get("explanation")
+    if isinstance(explanation, dict) and explanation.get("version") == 1:
+        lines.append("## Что обнаружено\n\n" + explanation["summary"])
+        details = explanation.get("regions", [])
+        if details:
+            lines.append("\n".join("- " + item["text"] for item in details[:3]))
+        if explanation.get("total_count", 0) > 3:
+            lines.append("В сообщении описаны только три крупнейшие области, остальные выделения не перечислены.")
+        lines.append("<footer>" + explanation["caveat"] + "</footer>")
     label = source.get("label")
     probabilities = source.get("probabilities")
     if probabilities and not source.get("empty_view"):

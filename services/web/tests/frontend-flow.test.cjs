@@ -8,6 +8,48 @@ const html = readFileSync(join(__dirname, "../frontend/index.html"), "utf8");
 const script = readFileSync(join(__dirname, "../frontend/app.js"), "utf8");
 const tick = () => new Promise(setImmediate);
 
+test("server explanation is visible, safe as text, and cleared with file", async () => {
+  const ui = page();
+  await ui.select(image("explain.png"));
+  const text = "Модель выделила одну область <img onerror=bad()>.";
+  const region = { x: 2, y: 1, width: 8, height: 6, pixels: 30 };
+  ui.requests[0].respond({
+    ...result("x"),
+    regions: [region],
+    explanation: {
+      version: 1,
+      summary: text,
+      caveat: "Описание маски.",
+      location_method: "Сетка 3x3.",
+      regions: [
+        {
+          index: 0,
+          location: "вверху слева",
+          text: "Область 1: вверху слева.",
+        },
+      ],
+    },
+  });
+  await tick();
+  assert.equal(ui.get("explanation-panel").hidden, false);
+  assert.equal(ui.get("explanation-summary").textContent, text);
+  assert.equal(
+    ui.get("regions").children[0]["aria-label"],
+    "Область 1: вверху слева. Приблизить область.",
+  );
+  ui.get("clear-file").click();
+  assert.equal(ui.get("explanation-panel").hidden, true);
+  assert.equal(ui.get("explanation-summary").textContent, "");
+});
+test("older worker without explanation is still usable", async () => {
+  const ui = page();
+  await ui.select(image("old.png"));
+  ui.requests[0].respond(result("x"));
+  await tick();
+  assert.equal(ui.get("results").hidden, false);
+  assert.equal(ui.get("explanation-panel").hidden, true);
+});
+
 test("queued job reports pending/running and renders final mask", async () => {
   const ui = page();
   await ui.select(image("queued.png"));
@@ -273,17 +315,32 @@ test("corrupt file does not trigger inference", async () => {
   assert.equal(ui.get("error-message").hidden, false);
   assert.equal(ui.get("file-input").disabled, false);
 });
-for (const size of [{ width: 3672, height: 4896 }, { width: 6000, height: 4000 }])
-  test("full resolution upload and result are accepted: " + size.width + "x" + size.height, async () => {
-    const ui = page(false, size);
-    await ui.select(image("photo.png"));
-    assert.equal(ui.requests.length, 1);
-    ui.requests[0].respond({ ...result("native-mask"), ...size });
-    await tick();
-    assert.equal(ui.get("results").hidden, false);
-    assert.equal(ui.get("dimensions").textContent, size.width + " × " + size.height + " px");
-    assert.equal(ui.get("download-mask").href, "data:image/png;base64,native-mask");
-  });
+for (const size of [
+  { width: 3672, height: 4896 },
+  { width: 6000, height: 4000 },
+])
+  test(
+    "full resolution upload and result are accepted: " +
+      size.width +
+      "x" +
+      size.height,
+    async () => {
+      const ui = page(false, size);
+      await ui.select(image("photo.png"));
+      assert.equal(ui.requests.length, 1);
+      ui.requests[0].respond({ ...result("native-mask"), ...size });
+      await tick();
+      assert.equal(ui.get("results").hidden, false);
+      assert.equal(
+        ui.get("dimensions").textContent,
+        size.width + " × " + size.height + " px",
+      );
+      assert.equal(
+        ui.get("download-mask").href,
+        "data:image/png;base64,native-mask",
+      );
+    },
+  );
 test("images above 24 megapixels are rejected before upload", async () => {
   const ui = page(false, { width: 6001, height: 4000 });
   await ui.select(image("oversized.png"));
@@ -569,10 +626,9 @@ function realViewer() {
   const canvas = element();
   const bounds = { left: 30, top: 40, width: 800, height: 600 };
   const context = Object.fromEntries(
-    ["setTransform", "clearRect", "save", "drawImage", "restore"].map((name) => [
-      name,
-      () => {},
-    ]),
+    ["setTransform", "clearRect", "save", "drawImage", "restore"].map(
+      (name) => [name, () => {}],
+    ),
   );
   canvas.getContext = () => context;
   canvas.getBoundingClientRect = () => bounds;
@@ -583,12 +639,15 @@ function realViewer() {
     if (type === "wheel") wheelOptions.push(options);
   };
   const window = { devicePixelRatio: 1 };
-  runInNewContext(readFileSync(join(__dirname, "../frontend/viewer.js"), "utf8"), {
-    window,
-    ResizeObserver: class {
-      observe() {}
+  runInNewContext(
+    readFileSync(join(__dirname, "../frontend/viewer.js"), "utf8"),
+    {
+      window,
+      ResizeObserver: class {
+        observe() {}
+      },
     },
-  });
+  );
   const zooms = [];
   const viewer = new window.NonSlop.Viewer(canvas, (zoom) => zooms.push(zoom));
   return { viewer, canvas, bounds, zooms, wheelOptions };
@@ -621,7 +680,9 @@ test("trackpad pinch zooms around the cursor and cancels browser zoom", () => {
     deltaY: -10,
     clientX: bounds.left + 320,
     clientY: bounds.top + 240,
-    preventDefault() { prevented++; },
+    preventDefault() {
+      prevented++;
+    },
   };
   assert.equal(wheelOptions[0].passive, false);
   canvas.emit("wheel", wheel);
@@ -643,7 +704,9 @@ test("wheel and pinch leave browser behavior alone without an image", () => {
     canvas.emit("wheel", {
       ctrlKey,
       deltaY: -100,
-      preventDefault() { prevented = true; },
+      preventDefault() {
+        prevented = true;
+      },
     });
   assert.equal(prevented, false);
   assert.equal(viewer.camera.scale, 1);
@@ -654,13 +717,21 @@ test("PDF shares threshold verdict and source attribution, embeds images and loc
     requests = [];
   class PDF {
     constructor() {
+      let pageCount = 1;
       return new Proxy(this, {
         get: (obj, key) =>
-          key === "splitTextToSize"
-            ? (s) => [s]
-            : key === "output"
-              ? () => new Blob(["%PDF-1.3"], { type: "application/pdf" })
-              : (...args) => calls.push([key, ...args]),
+          key === "getNumberOfPages"
+            ? () => pageCount
+            : key === "addPage"
+              ? () => {
+                  pageCount++;
+                  calls.push(["addPage"]);
+                }
+              : key === "splitTextToSize"
+                ? (s) => [s]
+                : key === "output"
+                  ? () => new Blob(["%PDF-1.3"], { type: "application/pdf" })
+                  : (...args) => calls.push([key, ...args]),
       });
     }
   }
@@ -731,13 +802,21 @@ test("PDF shares threshold verdict and source attribution, embeds images and loc
     assert.equal(blob.type, "application/pdf");
     assert.equal(calls.filter((c) => c[0] === "addPage").length, 1);
     assert.equal(calls.filter((c) => c[0] === "addImage").length, 2);
-    assert.ok(calls.some((c) => c[0] === "addFont" && c[1] === "DejaVuSans.ttf"));
+    assert.ok(
+      calls.some((c) => c[0] === "addFont" && c[1] === "DejaVuSans.ttf"),
+    );
     assert.ok(calls.some((c) => c[0] === "text" && c[1].includes(title)));
     assert.ok(calls.some((c) => c[0] === "text" && c[1].includes(attribution)));
     assert.ok(
-      JSON.stringify(calls).includes("Прогноз модели; порог площади изменений - 1%"),
+      JSON.stringify(calls).includes(
+        "Прогноз модели; порог площади изменений - 1%",
+      ),
     );
-    assert.ok(!JSON.stringify(calls).includes("подтверждение подлинности или использования ИИ"));
+    assert.ok(
+      !JSON.stringify(calls).includes(
+        "подтверждение подлинности или использования ИИ",
+      ),
+    );
     if (area_fraction < 0.01)
       assert.ok(JSON.stringify(calls).includes("Выделено: < 1 %"));
     assert.ok(JSON.stringify(calls).includes("abc"));

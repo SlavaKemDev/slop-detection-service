@@ -402,6 +402,31 @@
       );
       this.onZoom(Math.round((c.scale / c.minimum) * 100));
     }
+    regionPreview(box) {
+      if (!validBox(box, this.camera.iw, this.camera.ih)) return "";
+      const pad = Math.max(16, 0.2 * Math.max(box.width, box.height));
+      const left = Math.max(0, box.x - pad),
+        top = Math.max(0, box.y - pad);
+      const width = Math.min(this.camera.iw, box.x + box.width + pad) - left;
+      const height = Math.min(this.camera.ih, box.y + box.height + pad) - top;
+      const canvas = document.createElement("canvas");
+      canvas.width = 128;
+      canvas.height = 96;
+      const ctx = canvas.getContext("2d"),
+        scale = Math.min(128 / width, 96 / height);
+      ctx.fillStyle = "#e9eef3";
+      ctx.fillRect(0, 0, 128, 96);
+      this.paint(
+        ctx,
+        (128 - width * scale) / 2 - left * scale,
+        (96 - height * scale) / 2 - top * scale,
+        this.camera.iw * scale,
+        this.camera.ih * scale,
+        "overlay",
+        false,
+      );
+      return canvas.toDataURL("image/png");
+    }
     exportImage(overlay) {
       const canvas = document.createElement("canvas");
       canvas.width = this.camera.iw;

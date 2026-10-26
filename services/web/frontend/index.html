@@ -9,11 +9,11 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%231e293b'/%3E%3Cpath d='M13 9H9v9m18 13h4v-9M23 9h8v5M9 26v5h8' fill='none' stroke='%23f3f6fa' stroke-width='3'/%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="/style.css?v=inspection13" />
-    <script src="/viewer.js?v=inspection5" defer></script>
+    <link rel="stylesheet" href="/style.css?v=explanation1" />
+    <script src="/viewer.js?v=explanation1" defer></script>
     <script src="/vendor/jspdf.umd.min.js?v=4.2.1" defer></script>
-    <script src="/pdf-report.js?v=1" defer></script>
-    <script src="/app.js?v=inspection10" defer></script>
+    <script src="/pdf-report.js?v=explanation1" defer></script>
+    <script src="/app.js?v=explanation1" defer></script>
   </head>
   <body>
     <div class="app">
@@ -49,9 +49,28 @@
           <div id="empty-state" class="empty-state">
             <button id="choose-file" class="upload-area" type="button">
               <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
-                <rect x="4.5" y="4.5" width="23" height="23" rx="4" stroke="currentColor" stroke-width="1.4" />
-                <circle cx="21" cy="11" r="2" stroke="currentColor" stroke-width="1.4" />
-                <path d="m5 23 7-8 6 6 3-3 6 6" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+                <rect
+                  x="4.5"
+                  y="4.5"
+                  width="23"
+                  height="23"
+                  rx="4"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                />
+                <circle
+                  cx="21"
+                  cy="11"
+                  r="2"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                />
+                <path
+                  d="m5 23 7-8 6 6 3-3 6 6"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linejoin="round"
+                />
               </svg>
               <strong>Перетащите фотографию сюда</strong>
               <span class="upload-link">Выбрать файл</span>
@@ -174,7 +193,8 @@
                     >Предполагаемые изменения</span
                   >
                   <button id="roi-legend" type="button" aria-pressed="true">
-                    <i class="roi-swatch" aria-hidden="true"></i><span>Область детальной проверки</span>
+                    <i class="roi-swatch" aria-hidden="true"></i
+                    ><span>Область детальной проверки</span>
                   </button>
                 </div>
               </div>
@@ -184,7 +204,11 @@
                 aria-label="Результат проверки"
                 aria-live="polite"
               >
-                <div id="result-placeholder" class="result-skeleton" aria-hidden="true">
+                <div
+                  id="result-placeholder"
+                  class="result-skeleton"
+                  aria-hidden="true"
+                >
                   <span class="skeleton skeleton-badge"></span>
                   <span class="skeleton skeleton-heading"></span>
                   <div class="skeleton-metrics">
@@ -204,6 +228,19 @@
                     >Результат проверки</span
                   >
                   <h2 id="result-title"></h2>
+                  <section
+                    id="explanation-panel"
+                    class="explanation-panel"
+                    aria-label="Объяснение находок"
+                    hidden
+                  >
+                    <h3>Что обнаружено</h3>
+                    <p id="explanation-summary"></p>
+                    <details>
+                      <summary>Как читать пояснение</summary>
+                      <p id="explanation-caveat" class="small muted"></p>
+                    </details>
+                  </section>
                   <div class="metrics">
                     <div>
                       <span>Площадь выделения</span

@@ -1,0 +1,78 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { runInNewContext } = require("node:vm");
+const N = require("../frontend/viewer.js");
+const jspdf = require("../frontend/vendor/jspdf.umd.min.js");
+const png =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
+
+function exporter() {
+  const window = { NonSlop: N, jspdf };
+  const font = readFileSync(
+    join(__dirname, "../frontend/vendor/DejaVuSans.ttf"),
+  );
+  runInNewContext(
+    readFileSync(join(__dirname, "../frontend/pdf-report.js"), "utf8"),
+    {
+      window,
+      Uint8Array,
+      btoa,
+      fetch: async () => ({
+        ok: true,
+        arrayBuffer: async () =>
+          font.buffer.slice(font.byteOffset, font.byteOffset + font.byteLength),
+      }),
+    },
+  );
+  return window.NonSlopPDF.create;
+}
+function fixture(count) {
+  return {
+    width: 1024,
+    height: 678,
+    area_fraction: 0.02,
+    region_count: count,
+    model: "test-fixture",
+    device: "cpu",
+    inference_ms: 1,
+    explanation: {
+      version: 1,
+      summary: "Модель выделила " + count + " областей.",
+      caveat: "Описание маски, не доказанных правок.",
+      location_method: "Сетка 3×3.",
+      listed_count: Math.min(count, 50),
+      total_count: count,
+      regions: Array.from({ length: Math.min(count, 50) }, (_, i) => ({
+        index: i,
+        text:
+          "Область " +
+          (i + 1) +
+          ": в центральной правой части; площадь выделенных пикселей — 0,01% кадра.",
+      })),
+    },
+  };
+}
+test("real PDF exporter paginates fifty descriptions and remains a valid PDF", async () => {
+  const create = exporter();
+  for (const [count, minPages] of [
+    [0, 3],
+    [1, 3],
+    [121, 4],
+  ]) {
+    const blob = await create(
+      fixture(count),
+      "test.png",
+      png,
+      png,
+      "test-date",
+      { mask_color: "#e600a9", opacity: 0.4, style: "fill" },
+    );
+    const raw = Buffer.from(await blob.arrayBuffer()).toString("latin1");
+    assert.ok(raw.startsWith("%PDF-"));
+    assert.ok((raw.match(/\/Type \/Page\b/g) || []).length >= minPages);
+    assert.ok(!raw.includes("/JavaScript"));
+  }
+});
+module.exports = { exporter, fixture, png };
