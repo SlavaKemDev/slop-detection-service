@@ -1,6 +1,7 @@
 """Public API; the model and user images never persist in this process."""
 
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
@@ -23,7 +24,7 @@ async def lifespan(app):
         yield
 
 
-app = FastAPI(title="NonSlop - API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Non Slop - API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(UploadLimit)
 
 
@@ -49,6 +50,20 @@ def json_response(response):
 @app.get("/api/health")
 async def health():
     return await forward("GET", "/health")
+
+
+@app.get("/api/config")
+async def config():
+    try:
+        response = await app.state.inference.get("http://bot:8002/info", timeout=1)
+        response.raise_for_status()
+        payload = response.json()
+    except (httpx.HTTPError, ValueError):
+        payload = None
+    username = payload.get("username") if isinstance(payload, dict) else None
+    url = (f"https://t.me/{username}" if isinstance(username, str)
+           and re.fullmatch(r"[A-Za-z0-9_]{5,32}", username) else None)
+    return {"telegram_url": url}
 
 
 @app.get("/api/jobs/{job_id}")

@@ -320,7 +320,7 @@ async def lifespan(app):
                 app.state.executor.shutdown(wait=True)
 
 
-app = FastAPI(title="NonSlop - Inference", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Non Slop - Inference", version="0.1.0", lifespan=lifespan)
 app.add_middleware(UploadLimit)
 
 

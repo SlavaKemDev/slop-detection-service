@@ -8,6 +8,99 @@ const html = readFileSync(join(__dirname, "../frontend/index.html"), "utf8");
 const script = readFileSync(join(__dirname, "../frontend/app.js"), "utf8");
 const tick = () => new Promise(setImmediate);
 
+test("Telegram link uses one public config request and does not refetch during uploads", async () => {
+  const ui = page();
+  assert.equal(ui.configRequests.length, 1);
+  assert.equal(ui.get("telegram-bot").hidden, true);
+  assert.equal(ui.get("telegram-bot").href, undefined);
+  ui.configRequests[0].respond({ telegram_url: "https://t.me/NonSlopBot" });
+  await tick();
+  assert.equal(ui.get("telegram-bot").hidden, false);
+  assert.equal(ui.get("telegram-bot").href, "https://t.me/NonSlopBot");
+  await ui.select(image("first.png"));
+  ui.get("clear-file").click();
+  await ui.select(image("second.png"));
+  assert.equal(ui.configRequests.length, 1);
+});
+for (const telegram_url of [null, "", "javascript:alert(1)", "https://t.me.evil.test/NonSlopBot", "https://t.me/NonSlopBot?start=x", "https://t.me/NonSlopBot\n"]) {
+  test("Telegram link stays hidden for invalid config: " + JSON.stringify(telegram_url), async () => {
+    const ui = page();
+    ui.configRequests[0].respond({ telegram_url });
+    await tick();
+    assert.equal(ui.get("telegram-bot").hidden, true);
+    assert.equal(ui.get("telegram-bot").href, undefined);
+  });
+}
+for (const failure of ["network", "http", "json"]) {
+  test("config failure leaves upload usable: " + failure, async () => {
+    const ui = page();
+    if (failure === "network") ui.configRequests[0].reject(new Error("offline"));
+    else if (failure === "json") ui.configRequests[0].respondInvalidJSON();
+    else ui.configRequests[0].respond({}, false, 503);
+    await tick();
+    assert.equal(ui.get("telegram-bot").hidden, true);
+    await ui.select(image("sample.png"));
+    assert.equal(ui.requests[0].url, "/api/analyze");
+  });
+}
+test("about dialog closes without delay when animations are disabled", async () => {
+  const ui = page();
+  assert.match(html, /<dialog[^>]+aria-labelledby="about-title"/);
+  assert.equal(ui.get("about-dialog").open, false);
+  ui.get("about-project").click();
+  assert.equal(ui.get("about-dialog").open, true);
+  ui.get("close-about").click();
+  await tick();
+  assert.equal(ui.get("about-dialog").open, false);
+});
+for (const method of ["cross", "Escape"]) {
+  test("about dialog reverses both animations before closing: " + method, async () => {
+    const ui = page(), dialog = ui.get("about-dialog");
+    const finishes = [], reversals = [0, 0];
+    const animations = reversals.map((_, i) => ({
+      reverse() { reversals[i]++; },
+      finished: new Promise((resolve) => finishes.push(resolve)),
+    }));
+    dialog.getAnimations = (options) => {
+      assert.equal(options.subtree, true);
+      return animations;
+    };
+    let prevented = 0;
+    const close = () => method === "cross" ? ui.get("close-about").click() :
+      dialog.emit("cancel", { preventDefault() { prevented++; } });
+    ui.get("about-project").click();
+    close();
+    close();
+    assert.deepEqual(reversals, [1, 1]);
+    assert.equal(prevented, method === "Escape" ? 2 : 0);
+    assert.equal(dialog.open, true);
+    finishes[0]();
+    await tick();
+    assert.equal(dialog.open, true);
+    finishes[1]();
+    await tick();
+    assert.equal(dialog.open, false);
+    ui.get("about-project").click();
+    dialog.getAnimations = () => [];
+    close();
+    await tick();
+    assert.equal(dialog.open, false);
+  });
+}
+test("cancelling an animation does not leave the about dialog stuck open", async () => {
+  const ui = page(), dialog = ui.get("about-dialog");
+  let cancel;
+  dialog.getAnimations = () => [{
+    reverse() {},
+    finished: new Promise((resolve, reject) => { cancel = reject; }),
+  }];
+  ui.get("about-project").click();
+  ui.get("close-about").click();
+  cancel(new Error("Animation cancelled"));
+  await tick();
+  assert.equal(dialog.open, false);
+});
+
 test("queued job reports pending/running and renders final mask", async () => {
   const ui = page();
   await ui.select(image("queued.png"));
@@ -93,6 +186,7 @@ function element(tag = "") {
     hidden: /\bhidden\b/.test(tag),
     checked: /\bchecked\b/.test(tag),
     disabled: false,
+    open: false,
     dataset: {},
     style: {},
     textContent: "",
@@ -110,6 +204,15 @@ function element(tag = "") {
     },
     click() {
       if (!this.disabled) this.emit("click");
+    },
+    showModal() {
+      this.open = true;
+    },
+    close() {
+      this.open = false;
+    },
+    getAnimations() {
+      return [];
     },
     contains(t) {
       return t === this;
@@ -142,6 +245,7 @@ function page(corrupt = false, size = { width: 20, height: 10 }) {
     Object.assign(element(), { dataset: { view } }),
   );
   const requests = [],
+    configRequests = [],
     revoked = [],
     timers = new Map();
   let timerId = 0,
@@ -206,11 +310,12 @@ function page(corrupt = false, size = { width: 20, height: 10 }) {
     },
     fetch: (url, options) =>
       new Promise((resolve, reject) =>
-        requests.push({
+        (url === "/api/config" ? configRequests : requests).push({
           url,
           ...options,
           respond: (data, ok = true, status = 200) =>
             resolve({ ok, status, json: async () => data }),
+          respondInvalidJSON: () => resolve({ ok: true, json: async () => { throw new Error("invalid JSON"); } }),
           reject,
         }),
       ),
@@ -218,6 +323,7 @@ function page(corrupt = false, size = { width: 20, height: 10 }) {
   return {
     get,
     requests,
+    configRequests,
     revoked,
     timers,
     viewer,
@@ -565,11 +671,11 @@ test("camera fit and focus preserve native bounds and clamp zoom", () => {
     false,
   );
 });
-function realViewer() {
+function realViewer(document) {
   const canvas = element();
   const bounds = { left: 30, top: 40, width: 800, height: 600 };
   const context = Object.fromEntries(
-    ["setTransform", "clearRect", "save", "drawImage", "restore"].map((name) => [
+    ["setTransform", "clearRect", "save", "drawImage", "restore", "setLineDash", "strokeRect"].map((name) => [
       name,
       () => {},
     ]),
@@ -585,6 +691,7 @@ function realViewer() {
   const window = { devicePixelRatio: 1 };
   runInNewContext(readFileSync(join(__dirname, "../frontend/viewer.js"), "utf8"), {
     window,
+    document,
     ResizeObserver: class {
       observe() {}
     },
@@ -649,7 +756,60 @@ test("wheel and pinch leave browser behavior alone without an image", () => {
   assert.equal(viewer.camera.scale, 1);
   assert.deepEqual(zooms, []);
 });
-test("PDF shares threshold verdict and source attribution, embeds images and local font", async () => {
+test("report export preserves an irregular mask and never draws the ROI rectangle", () => {
+  const draws = [];
+  const document = {
+    createElement(tag) {
+      assert.equal(tag, "canvas");
+      const canvas = {
+        toDataURL(type) {
+          assert.equal(type, "image/png");
+          assert.equal(this.width, 5);
+          assert.equal(this.height, 5);
+          return "exported-png";
+        },
+      };
+      let source;
+      const context = {
+        save() {},
+        restore() {},
+        drawImage(image, ...bounds) {
+          source = image;
+          draws.push([image, ...bounds]);
+        },
+        getImageData: () => ({ data: source.pixels }),
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: (data) => { canvas.pixels = data.data; },
+        strokeRect: () => assert.fail("The report must export the mask, not the ROI rectangle"),
+      };
+      canvas.getContext = () => context;
+      return canvas;
+    },
+  };
+  const { viewer } = realViewer(document);
+  const photo = { naturalWidth: 5, naturalHeight: 5 };
+  const pixels = new Uint8ClampedArray(5 * 5 * 4);
+  const selected = [6, 7, 8, 11, 16];
+  for (const i of selected) pixels[i * 4] = 255;
+  viewer.setImage(photo);
+  viewer.setMask({ ...photo, pixels }, { x: 1, y: 1, width: 3, height: 3 });
+  assert.deepEqual(
+    Array.from(viewer.fill.pixels).filter((_, i) => i % 4 === 3),
+    Array.from({ length: 25 }, (_, i) => selected.includes(i) ? 255 : 0),
+  );
+  viewer.view = "original";
+  for (const overlay of [false, true]) {
+    draws.length = 0;
+    assert.equal(viewer.exportImage(overlay), "exported-png");
+    assert.deepEqual(draws[0], [photo, 0, 0, 5, 5]);
+    assert.equal(draws.length, overlay ? 11 : 1);
+    if (overlay) {
+      assert.equal(draws[1][0], viewer.fill);
+      assert.equal(draws.at(-1)[0], viewer.edge);
+    }
+  }
+});
+test("PDF keeps the verdict, useful details and robot without technical clutter", async () => {
   const calls = [],
     requests = [];
   class PDF {
@@ -681,6 +841,7 @@ test("PDF shares threshold verdict and source attribution, embeds images and loc
     },
   );
   for (const [area_fraction, edit_source, title, attribution] of [
+    [0, null, "Вероятно, настоящее изображение", "Источник генерации не определяется"],
     [
       0.009999,
       { label: "ps" },
@@ -703,15 +864,15 @@ test("PDF shares threshold verdict and source attribution, embeds images and loc
       0.01,
       { label: "non-ai" },
       "Вероятная ИИ-генерация",
-      "Нет уверенности в источнике генерации",
+      "Способ изменения определить не удалось.",
     ],
     [
       0.01,
       { label: "non-ai", empty_view: true },
       "Вероятная ИИ-генерация",
-      "Источник генерации недоступен",
+      "Способ изменения определить не удалось.",
     ],
-    [0.01, null, "Вероятная ИИ-генерация", "Источник генерации недоступен"],
+    [0.01, null, "Вероятная ИИ-генерация", "Способ изменения определить не удалось."],
   ]) {
     calls.length = 0;
     const blob = await window.NonSlopPDF.create(
@@ -720,28 +881,32 @@ test("PDF shares threshold verdict and source attribution, embeds images and loc
         area_fraction,
         edit_source,
         model: "<script>bad()</script>",
-        checkpoint_sha256: { A: "abc" },
+        checkpoint_sha256: { A: "private-checkpoint-hash" },
+        device: "private-gpu-device",
+        roi: { x: 111, y: 222, width: 333, height: 444 },
       },
       "photo.png",
       "original-png",
       "overlay-png",
       "now",
-      { opacity: 0.4 },
     );
     assert.equal(blob.type, "application/pdf");
-    assert.equal(calls.filter((c) => c[0] === "addPage").length, 1);
-    assert.equal(calls.filter((c) => c[0] === "addImage").length, 2);
+    assert.equal(calls.filter((c) => c[0] === "addPage").length, 0);
+    assert.equal(calls.filter((c) => c[0] === "addImage").length, area_fraction === 0 ? 2 : 3);
     assert.ok(calls.some((c) => c[0] === "addFont" && c[1] === "DejaVuSans.ttf"));
     assert.ok(calls.some((c) => c[0] === "text" && c[1].includes(title)));
-    assert.ok(calls.some((c) => c[0] === "text" && c[1].includes(attribution)));
-    assert.ok(
-      JSON.stringify(calls).includes("Прогноз модели; порог площади изменений - 1%"),
-    );
-    assert.ok(!JSON.stringify(calls).includes("подтверждение подлинности или использования ИИ"));
-    if (area_fraction < 0.01)
+    assert.equal(JSON.stringify(calls).includes(attribution), area_fraction >= 0.01);
+    assert.ok(JSON.stringify(calls).includes("Non Slop"));
+    assert.equal(JSON.stringify(calls).includes("не вероятность подделки"), area_fraction > 0);
+    assert.ok(JSON.stringify(calls).includes("Автоматическая проверка может ошибаться"));
+    if (area_fraction > 0 && area_fraction < 0.01)
       assert.ok(JSON.stringify(calls).includes("Выделено: < 1 %"));
-    assert.ok(JSON.stringify(calls).includes("abc"));
-    assert.ok(!JSON.stringify(calls).includes("не заключение о подлинности"));
+    for (const internal of ["private-checkpoint-hash", "private-gpu-device", "<script>bad()", "SHA256", "ROI", " px", "Время модели", "Параметры проверки"])
+      assert.ok(!JSON.stringify(calls).includes(internal), internal);
+    for (const image of calls.filter((c) => c[0] === "addImage")) {
+      assert.ok(image[4] >= 0 && image[5] > 0 && image[6] > 0);
+      assert.ok(image[4] + image[6] <= 250 + 1e-6);
+    }
   }
-  assert.deepEqual(requests, ["/vendor/DejaVuSans.ttf"]);
+  assert.deepEqual(requests, ["/vendor/DejaVuSans.ttf", "/robot-icon.png"]);
 });

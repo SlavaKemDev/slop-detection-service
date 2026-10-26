@@ -56,7 +56,7 @@ class TelegramSession(BaseSession):
     async def make_request(self, bot, method, timeout=None):
         self.calls.append(method)
         if method.__api_method__ == "getMe":
-            return User(id=123, is_bot=True, first_name="NonSlop", username=self.username)
+            return User(id=123, is_bot=True, first_name="Non Slop", username=self.username)
         if method.__api_method__ == "getFile":
             if self.file_error:
                 raise TelegramBadRequest(method, "File is too big")
@@ -298,7 +298,7 @@ def test_guest_report_does_not_require_a_preview(dispatch):
 @pytest.mark.parametrize("attachment", [None, PHOTO])
 def test_guest_reply_to_previous_report_without_explicit_call_is_ignored(dispatch, attachment):
     previous_report = {
-        "from": {"id": 123, "is_bot": True, "first_name": "NonSlop", "username": "NonSlopBot"},
+        "from": {"id": 123, "is_bot": True, "first_name": "Non Slop", "username": "NonSlopBot"},
         "text": "Вероятно, настоящее изображение",
     }
 
@@ -754,7 +754,7 @@ def test_result_formatting_collapses_table_with_sorted_and_highlighted_scores():
     text = bot_app.format_result(RESULT)
 
     assert text.startswith("# Вероятная ИИ-генерация")
-    assert "NonSlop" not in text
+    assert "Non Slop" not in text
     assert "**Область возможных изменений:** 12.5 %" in text
     assert "Результат - прогноз модели. Площадь маски не означает вероятность генерации." in text
     assert "**Вероятный тип обработки:** Правка с помощью ИИ." in text

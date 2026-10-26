@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import re
+from contextlib import asynccontextmanager
 
 import httpx
 from aiogram import Bot, Dispatcher, F, Router
@@ -16,7 +17,7 @@ from aiogram.types import (
     BotCommand, BufferedInputFile, InlineQueryResultArticle, InputMediaPhoto,
     InputRichMessage, InputRichMessageMedia, InputTextMessageContent, Message,
 )
-from aiohttp import ClientError
+from aiohttp import ClientError, web
 
 from services.common.limits import MAX_UPLOAD
 
@@ -255,6 +256,22 @@ async def check(message: Message, bot: Bot, api: httpx.AsyncClient):
         log.warning("Cannot update check response: %s", type(error).__name__)
 
 
+@asynccontextmanager
+async def bot_info(username):
+    async def info(request):
+        return web.json_response({"username": username})
+
+    app = web.Application()
+    app.router.add_get("/info", info)
+    runner = web.AppRunner(app, access_log=None)
+    try:
+        await runner.setup()
+        await web.TCPSite(runner, "0.0.0.0", 8002).start()
+        yield
+    finally:
+        await runner.cleanup()
+
+
 async def main():
     token = os.environ.get("BOT_TOKEN", "").strip()
     if not token:
@@ -272,9 +289,10 @@ async def main():
         ])
         dispatcher = Dispatcher()
         dispatcher.include_router(router)
-        await dispatcher.start_polling(
-            bot, api=api, allowed_updates=["message", "guest_message"],
-        )
+        async with bot_info(me.username):
+            await dispatcher.start_polling(
+                bot, api=api, allowed_updates=["message", "guest_message"],
+            )
 
 
 if __name__ == "__main__":
