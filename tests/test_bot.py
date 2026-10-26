@@ -169,7 +169,7 @@ def test_document_is_forwarded_without_trusting_its_extension(dispatch):
     session, requests = dispatch(make_update(source=source))
     assert [method.file_id for method in methods(session, "getFile")] == ["document"]
     assert b"image-bytes" in requests[0].content
-    assert "Найдены ИИ-изменения" in methods(session, "editMessageText")[0].rich_message.markdown
+    assert "Найдены изменения" in methods(session, "editMessageText")[0].rich_message.markdown
 
 
 @pytest.mark.parametrize("guest,source", [(False, None), (True, {"text": "No image"})])
@@ -214,7 +214,7 @@ def test_pending_and_running_jobs_are_polled_until_done(dispatch):
 
     session, requests = dispatch(make_update(), respond=respond)
     assert [request.method for request in requests] == ["POST", "GET", "GET", "GET"]
-    assert "Найдены ИИ-изменения" in methods(session, "editMessageText")[0].rich_message.markdown
+    assert "Найдены изменения" in methods(session, "editMessageText")[0].rich_message.markdown
 
 
 @pytest.mark.parametrize("guest,user_id,sender_chat,caller", [
@@ -301,7 +301,7 @@ def test_failed_result_edit_does_not_log_exception_text(dispatch, caplog):
 def test_result_formatting_uses_rich_table_with_sorted_and_highlighted_scores():
     text = bot_app.format_result(RESULT)
 
-    assert text.startswith("# Найдены ИИ-изменения")
+    assert text.startswith("# Найдены изменения")
     assert "NonSlop" not in text
     assert "**Область возможных изменений:** 12.5 %" in text
     assert "**Вероятный тип обработки:** Правка с помощью ИИ." in text
@@ -318,25 +318,60 @@ def test_result_formatting_uses_rich_table_with_sorted_and_highlighted_scores():
             "а не доля измененных пикселей.</footer>") in text
 
 
-@pytest.mark.parametrize("source,expected", [
-    ({"empty_view": True, "probabilities": RESULT["edit_source"]["probabilities"]},
-     "Маска изменений пуста. Оценки типов обработки не рассчитывались."),
-    (None, "Оценки типов обработки недоступны."),
-    ({"label": "flux1filldev"}, "Оценки типов обработки недоступны."),
-    ({"probabilities": {}}, "Оценки типов обработки недоступны."),
+def test_non_ai_attribution_explains_disagreement_without_hiding_changes_or_scores():
+    text = bot_app.format_result({**RESULT, "attribution_status": "disagrees", "edit_source": {
+        "label": "non-ai", "probabilities": {
+            "ps": 0.1, "flux1dev": 0.2, "flux1filldev": 0.1, "non-ai": 0.6}}})
+
+    assert text.startswith("# Найдены изменения")
+    assert "Области изменений найдены, но ИИ-редактирование не подтверждено." in text
+    assert "**Вероятный тип обработки:** Без ИИ-изменений." in text
+    assert "| **Без ИИ-изменений** | **60.0 %** |" in text
+    assert "Найдены ИИ-изменения" not in text
+
+
+@pytest.mark.parametrize("source", [
+    {"label": "non-ai", "empty_view": True, "probabilities": RESULT["edit_source"]["probabilities"]},
+    None,
+    {"label": "unknown", "probabilities": RESULT["edit_source"]["probabilities"]},
+    {"probabilities": RESULT["edit_source"]["probabilities"]},
 ])
-def test_result_without_source_scores_explains_why_there_is_no_table(source, expected):
+def test_changes_with_unavailable_attribution_do_not_claim_the_mask_is_empty(source):
     text = bot_app.format_result({**RESULT, "edit_source": source})
 
-    assert expected in text
+    assert text.startswith("# Найдены изменения")
+    assert "Тип обработки определить не удалось. Оценки типов обработки недоступны." in text
+    assert "Вероятный тип обработки" not in text
+    assert "Маска изменений пуста" not in text
     assert "| Тип обработки |" not in text
     assert "60.0 %" not in text
 
 
+@pytest.mark.parametrize("probabilities", [None, {}])
+def test_known_source_without_scores_explains_why_there_is_no_table(probabilities):
+    text = bot_app.format_result({**RESULT, "edit_source": {
+        "label": "flux1filldev", "probabilities": probabilities}})
+
+    assert "**Вероятный тип обработки:** Правка с помощью ИИ." in text
+    assert "Оценки типов обработки недоступны." in text
+    assert "| Тип обработки |" not in text
+
+
+def test_empty_mask_does_not_show_stale_attribution_or_scores():
+    text = bot_app.format_result({**RESULT, "manipulated": False, "area_fraction": 0})
+
+    assert text.startswith("# Изменения не найдены")
+    assert ("Маска изменений пуста. Способ изменения не определяется; "
+            "оценки типов обработки не рассчитывались.") in text
+    assert "Вероятный тип обработки" not in text
+    assert "Правка с помощью ИИ" not in text
+    assert "| Тип обработки |" not in text
+
+
 @pytest.mark.parametrize("area,expected", [(0, "0.0 %"), (0.0001, "< 0.1 %"), (1, "100.0 %")])
-def test_result_formatting_preserves_tiny_areas_and_no_ai_verdict(area, expected):
-    text = bot_app.format_result({"manipulated": False, "area_fraction": area})
-    assert "ИИ-изменения не найдены" in text
+def test_result_formatting_preserves_tiny_areas(area, expected):
+    text = bot_app.format_result({"manipulated": area > 0, "area_fraction": area})
+    assert text.startswith("# Найдены изменения" if area > 0 else "# Изменения не найдены")
     assert expected in text
 
 

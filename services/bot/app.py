@@ -97,19 +97,28 @@ def format_result(result: dict) -> str:
     if (type(result["manipulated"]) is not bool or type(area) not in {int, float}
             or not math.isfinite(area) or not 0 <= area <= 1):
         raise ValueError("Invalid analysis result")
-    verdict = "Найдены ИИ-изменения" if result["manipulated"] else "ИИ-изменения не найдены"
+    verdict = "Найдены изменения" if result["manipulated"] else "Изменения не найдены"
     percent = "< 0.1" if 0 < area < 0.001 else f"{area * 100:.1f}"
     lines = [f"# {verdict}", f"**Область возможных изменений:** {percent} %"]
     source = result.get("edit_source") or {}
     label = source.get("label")
-    if label in SOURCE_NAMES:
-        lines.append(f"**Вероятный тип обработки:** {SOURCE_NAMES[label]}.")
     probabilities = source.get("probabilities")
     if probabilities and not source.get("empty_view"):
         values = [probabilities[name] for name in SOURCE_NAMES]
         if (any(type(value) not in {int, float} or not math.isfinite(value) or not 0 <= value <= 1
                 for value in values) or not math.isclose(sum(values), 1, abs_tol=0.00001)):
             raise ValueError("Invalid class probabilities")
+    if not result["manipulated"]:
+        lines.append("Маска изменений пуста. Способ изменения не определяется; "
+                     "оценки типов обработки не рассчитывались.")
+        return "\n\n".join(lines)
+    if source.get("empty_view") or label not in SOURCE_NAMES:
+        lines.append("Тип обработки определить не удалось. Оценки типов обработки недоступны.")
+        return "\n\n".join(lines)
+    lines.append(f"**Вероятный тип обработки:** {SOURCE_NAMES[label]}.")
+    if label == "non-ai":
+        lines.append("Области изменений найдены, но ИИ-редактирование не подтверждено.")
+    if probabilities:
         rows = ["| Тип обработки | Оценка модели |", "| :--- | ---: |"]
         for name in sorted(SOURCE_NAMES, key=probabilities.__getitem__, reverse=True):
             title, score = SOURCE_NAMES[name], f"{probabilities[name] * 100:.1f} %"
@@ -119,8 +128,6 @@ def format_result(result: dict) -> str:
         lines.extend(["## Типы обработки", "\n".join(rows),
                       "<footer>Проценты в таблице - оценки модели по типам обработки, "
                       "а не доля измененных пикселей.</footer>"])
-    elif source.get("empty_view"):
-        lines.append("Маска изменений пуста. Оценки типов обработки не рассчитывались.")
     else:
         lines.append("Оценки типов обработки недоступны.")
     return "\n\n".join(lines)
