@@ -102,19 +102,128 @@ details[open] > summary {
   letter-spacing: -1px;
 }
 .brand-icon {
-  display: grid;
-  place-items: center;
-  background: var(--ink);
-  color: white;
-  border-radius: 9px;
-  width: 34px;
-  height: 34px;
-  font-size: 28px;
-  font-weight: 400;
+  display: block;
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  flex-shrink: 0;
 }
-.header-subtitle {
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 24px;
   color: var(--muted);
   font-size: 14px;
+}
+.header-actions button,
+.header-actions a {
+  border: 0;
+  padding: 8px 0;
+  background: transparent;
+  white-space: nowrap;
+}
+.header-actions button:hover,
+.header-actions a:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.about-dialog {
+  width: min(480px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  padding: 28px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.about-dialog[open] {
+  animation: about-dialog-open 220ms ease-out both;
+}
+.about-dialog::backdrop {
+  background: #14283a80;
+  animation: about-backdrop-open 220ms ease-out both;
+}
+@keyframes about-dialog-open {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes about-backdrop-open {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.about-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.about-heading h2 {
+  font-size: 22px;
+  margin: 0;
+}
+.about-dialog .about-close {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+}
+.project-authors {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.project-authors li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.project-authors li + li {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.project-authors strong {
+  font-size: 16px;
+}
+.author-links {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+}
+.author-links a {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+.author-links a:hover,
+.about-dialog .about-close:hover {
+  background: var(--background);
+}
+.author-links img {
+  display: block;
 }
 .intro {
   text-align: center;
@@ -582,12 +691,6 @@ details[open] > summary {
   gap: 8px;
   margin-top: 16px;
 }
-.disclaimer {
-  font-size: 11px;
-  color: var(--muted);
-  line-height: 1.45;
-  margin: 12px 0 0;
-}
 .analyzing-state {
   position: absolute;
   inset: 0;
@@ -746,15 +849,18 @@ footer {
     padding: 0 12px 20px;
   }
   .header {
-    height: 68px;
+    height: auto;
+    min-height: 68px;
+    padding: 10px 0;
+    flex-wrap: wrap;
   }
   .brand {
     font-size: 23px;
   }
-  .header-subtitle {
-    font-size: 12px;
-    max-width: 120px;
-    text-align: right;
+  .header-actions {
+    gap: 14px;
+    margin-left: auto;
+    font-size: 13px;
   }
   .intro h1 {
     font-size: 29px;
@@ -866,7 +972,8 @@ footer {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  ::backdrop {
     animation: none !important;
     scroll-behavior: auto !important;
   }

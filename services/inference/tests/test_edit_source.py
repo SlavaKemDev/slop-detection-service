@@ -1,16 +1,18 @@
-"""Check frozen detector pooling, masked RGB fusion and production labels."""
+"""Check same-pass B352 pooling and trusted StandardScaler/RBF SVM attribution."""
 
-from copy import deepcopy
+import hashlib
+import json
 from unittest.mock import Mock
 
+import joblib
 import numpy as np
 import pytest
 import torch
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
 
-from services.inference.edit_source import (ARCHITECTURE, BACKBONE, CLASSES, FEATURE_BLOCKS,
-                                           FEATURE_DIM, MEAN, SIZE, STD, EditSourceClassifier,
-                                           FeatureSegmenter, RoiEmbeddingClassifier,
-                                           pool_features, roi_input)
+from services.inference.edit_source import (CLASSES, FEATURE_BLOCKS, FEATURE_DIM, RELEASE, SIZE,
+                                           EditSourceClassifier, FeatureSegmenter, pool_features)
 
 B_SHA = "b" * 64
 
@@ -21,40 +23,37 @@ def feature_maps():
                  for channels, side in zip(FEATURE_BLOCKS, (2, 4, 8)))
 
 
-class TinyRoi(torch.nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.projection = torch.nn.Linear(4, 1024)
-        self.classifier = torch.nn.Linear(1024, len(CLASSES))
-
-    def get_classifier(self):
-        return self.classifier
-
-    def reset_classifier(self, classes):
-        assert classes == 0
-        self.classifier = torch.nn.Identity()
-
-    def forward(self, image):
-        return self.projection(image.mean((2, 3)))
+def save_checkpoint(path, saved, manifest):
+    joblib.dump(saved, path, compress=3)
+    manifest["checkpoint"].update(bytes=path.stat().st_size,
+                                  sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    path.with_name("manifest.json").write_text(json.dumps(manifest))
 
 
 @pytest.fixture
-def checkpoint(tmp_path, monkeypatch):
-    import timm
+def checkpoint(tmp_path):
+    from sklearn.pipeline import Pipeline
 
-    monkeypatch.setattr(timm, "create_model", lambda *args, **kwargs: TinyRoi())
-    generator = torch.Generator().manual_seed(11)
-    model = RoiEmbeddingClassifier(TinyRoi())
-    with torch.no_grad():
-        model.mean.copy_(torch.randn(FEATURE_DIM, generator=generator))
-        model.std.copy_(torch.rand(FEATURE_DIM, generator=generator) + 0.5)
-    saved = dict(classes=CLASSES, model=model.state_dict(),
-                 args=dict(classes=list(CLASSES), architecture=ARCHITECTURE, view="roi", size=SIZE,
-                           cache=dict(dimension=FEATURE_DIM, feature_blocks=list(FEATURE_BLOCKS),
-                                      detector_sha256=B_SHA)))
-    path = tmp_path / "best.pth"
-    torch.save(saved, path)
-    return path, saved
+    rng = np.random.default_rng(11)
+    features = np.zeros((12, FEATURE_DIM), dtype=np.float32)
+    targets = np.tile(np.arange(3), 4)
+    features[:, :8] = rng.normal(0, .05, (12, 8))
+    features[np.arange(12), targets] += 3
+    model = Pipeline([("scaler", StandardScaler()),
+                      ("classifier", SVC(C=10, gamma=.001, kernel="rbf", probability=False))])
+    model.fit(features, targets)
+    saved = dict(classes=CLASSES, model=model, feature_dimension=FEATURE_DIM,
+                 empty_unknown_fallback=True, seed=42, features_sha256="f" * 64)
+    manifest = dict(segmenter_release=RELEASE, detector_sha256=B_SHA, roi_size=SIZE, classes=list(CLASSES),
+                    feature_dimension=FEATURE_DIM, feature_blocks=list(FEATURE_BLOCKS),
+                    checkpoint=dict(name="best.joblib", weight_source="sklearn"))
+    (tmp_path / "manifest.json").write_text(json.dumps(dict(selected_run=RELEASE)))
+    directory = tmp_path / "edit_source"
+    directory.mkdir()
+    path = directory / "best.joblib"
+    manifest["segmenter_manifest_sha256"] = hashlib.sha256((tmp_path / "manifest.json").read_bytes()).hexdigest()
+    save_checkpoint(path, saved, manifest)
+    return path, saved, manifest
 
 
 def test_pooling_matches_masked_block_means_in_training_order():
@@ -83,117 +82,105 @@ def test_zero_mask_pooling_gives_zero_features():
     assert actual.shape == (1, FEATURE_DIM) and not actual.any()
 
 
-def test_native_rgb_is_normalized_then_masked_without_background_leakage():
-    rgb = np.random.default_rng(7).integers(0, 256, (SIZE, SIZE, 3), dtype=np.uint8)
-    mask = np.zeros((SIZE, SIZE), dtype=np.uint8)
-    mask[70:90, 100:140] = 255
-    actual = roi_input(rgb, mask)
-    expected_rgb = ((rgb.astype(np.float32) / 255 - MEAN) / STD) * (mask > 0)[..., None]
-    np.testing.assert_array_equal(actual[:3].permute(1, 2, 0).numpy(), expected_rgb)
-    np.testing.assert_array_equal(actual[3].numpy(), (mask > 0).astype(np.float32))
-    changed = rgb.copy()
-    changed[mask == 0] = 255 - changed[mask == 0]
-    torch.testing.assert_close(actual, roi_input(changed, mask), rtol=0, atol=0)
-    assert actual.shape == (4, SIZE, SIZE) and actual.is_contiguous()
-
-
-@pytest.mark.parametrize("rgb,mask", [(np.zeros((383, 384, 3), dtype=np.uint8), np.zeros((383, 384))),
-                                      (np.zeros((384, 384, 3), dtype=np.float32), np.zeros((384, 384))),
-                                      (np.zeros((384, 384, 3), dtype=np.uint8), np.zeros((384, 383)))])
-def test_invalid_native_roi_is_rejected(rgb, mask):
-    with pytest.raises(ValueError, match="ROI"):
-        roi_input(rgb, mask)
-
-
-def test_loaded_fusion_matches_rgb_then_zscored_b_concatenation_and_softmax(checkpoint):
-    path, saved = checkpoint
+def test_loaded_svm_matches_direct_scaled_prediction_without_fake_probabilities(checkpoint):
+    path, saved, _ = checkpoint
     classifier = EditSourceClassifier(path, "cpu", B_SHA)
     maps = feature_maps()
     mask = torch.ones(1, 1, SIZE, SIZE)
-    rgb = np.full((SIZE, SIZE, 3), 127, dtype=np.uint8)
-    image = roi_input(rgb, mask[0, 0].numpy()).unsqueeze(0)
-    embeddings = torch.cat([value.mean((2, 3)) for value in maps], dim=1)
-    state = saved["model"]
-    rgb_features = torch.nn.functional.linear(image.mean((2, 3)), state["roi.projection.weight"],
-                                              state["roi.projection.bias"])
-    combined = torch.cat((rgb_features, (embeddings - state["mean"]) / state["std"]), dim=1)
-    expected = torch.nn.functional.linear(combined, state["classifier.weight"], state["classifier.bias"])
-    torch.testing.assert_close(classifier.model(image, embeddings), expected, rtol=0, atol=0)
-    probabilities = expected.softmax(1)[0]
-    index = int(probabilities.argmax())
-    result = classifier.predict(maps, mask, rgb)
-    assert result == dict(class_id=index, label=CLASSES[index], empty_view=False,
-                          confidence=pytest.approx(float(probabilities[index])),
-                          probabilities=pytest.approx(dict(zip(CLASSES, probabilities.tolist()))))
-    assert sum(result["probabilities"].values()) == pytest.approx(1)
-    assert result["confidence"] == result["probabilities"][result["label"]]
-    assert not classifier.model.training
+    features = pool_features(maps, mask).numpy()
+    index = int(saved["model"].predict(features)[0])
+    assert classifier.predict(maps, mask) == dict(
+        class_id=index, label=CLASSES[index], confidence=None, probabilities=None, empty_view=False)
+    np.testing.assert_array_equal(classifier.model.predict(features), saved["model"].predict(features))
+    assert classifier.classes == ("ps", "flux1dev", "flux1filldev")
+    np.testing.assert_array_equal(classifier.model.classes_, [0, 1, 2])
 
 
-def test_pretrained_downloads_are_disabled(checkpoint, monkeypatch):
-    import timm
+@pytest.mark.parametrize("field,value", [("segmenter_release", "old"), ("roi_size", 384),
+                                         ("feature_dimension", 537), ("feature_blocks", [16, 512, 8]),
+                                         ("detector_sha256", "a" * 64), ("segmenter_manifest_sha256", "0" * 64),
+                                         ("classes", ["ps", "flux1dev", "flux1filldev", "non-ai"])])
+def test_release_layout_and_b_identity_rejected_before_joblib_load(checkpoint, monkeypatch, field, value):
+    path, _, manifest = checkpoint
+    manifest[field] = value
+    path.with_name("manifest.json").write_text(json.dumps(manifest))
+    load = Mock(side_effect=AssertionError("untrusted artifact reached pickle"))
+    monkeypatch.setattr(joblib, "load", load)
+    with pytest.raises(ValueError, match="Unsupported source"):
+        EditSourceClassifier(path, "cpu", B_SHA)
+    load.assert_not_called()
 
-    build = Mock(return_value=TinyRoi())
-    monkeypatch.setattr(timm, "create_model", build)
-    EditSourceClassifier(checkpoint[0], "cpu", B_SHA)
-    build.assert_called_once_with(BACKBONE, pretrained=False, in_chans=4, num_classes=4)
+
+@pytest.mark.parametrize("change", ["name", "size", "sha", "weight_source", "same_size_tampering"])
+def test_integrity_is_verified_before_joblib_load(checkpoint, monkeypatch, change):
+    path, _, manifest = checkpoint
+    if change == "same_size_tampering":
+        payload = bytearray(path.read_bytes())
+        payload[len(payload)//2] ^= 1
+        path.write_bytes(payload)
+    else:
+        field, value = {"name": ("name", "other.joblib"), "size": ("bytes", 1),
+                        "sha": ("sha256", "0"*64), "weight_source": ("weight_source", "model")}[change]
+        manifest["checkpoint"][field] = value
+        path.with_name("manifest.json").write_text(json.dumps(manifest))
+    load = Mock(side_effect=AssertionError("unverified artifact reached pickle"))
+    monkeypatch.setattr(joblib, "load", load)
+    with pytest.raises(ValueError, match="trusted release manifest"):
+        EditSourceClassifier(path, "cpu", B_SHA)
+    load.assert_not_called()
 
 
-def test_empty_view_is_non_ai_without_rgb_features_or_network(checkpoint):
+@pytest.mark.parametrize("field,value", [("classes", tuple(reversed(CLASSES))),
+                                         ("feature_dimension", 537), ("empty_unknown_fallback", False),
+                                         ("zero_non_ai_fallback", True)])
+def test_artifact_contract_is_checked(checkpoint, field, value):
+    path, saved, manifest = checkpoint
+    saved[field] = value
+    save_checkpoint(path, saved, manifest)
+    with pytest.raises(ValueError, match="Unsupported source artifact"):
+        EditSourceClassifier(path, "cpu", B_SHA)
+
+
+@pytest.mark.parametrize("field,value", [("C", 1), ("gamma", .01), ("probability", True), ("kernel", "linear")])
+def test_other_svm_parameters_are_not_silently_accepted(checkpoint, field, value):
+    path, saved, manifest = checkpoint
+    setattr(saved["model"].named_steps["classifier"], field, value)
+    save_checkpoint(path, saved, manifest)
+    with pytest.raises(ValueError, match="SVM parameters"):
+        EditSourceClassifier(path, "cpu", B_SHA)
+
+
+def test_four_class_svm_cannot_hide_behind_three_class_artifact_metadata(checkpoint):
+    path, saved, manifest = checkpoint
+    saved["model"].named_steps["classifier"].classes_ = np.arange(4)
+    save_checkpoint(path, saved, manifest)
+    with pytest.raises(ValueError, match="SVM parameters"):
+        EditSourceClassifier(path, "cpu", B_SHA)
+
+
+@pytest.mark.parametrize("field,value", [("scale_", 0.), ("scale_", float("inf")), ("mean_", float("nan"))])
+def test_invalid_scaling_is_rejected(checkpoint, field, value):
+    path, saved, manifest = checkpoint
+    getattr(saved["model"].named_steps["scaler"], field)[0] = value
+    save_checkpoint(path, saved, manifest)
+    with pytest.raises(ValueError, match="Invalid source scaling"):
+        EditSourceClassifier(path, "cpu", B_SHA)
+
+
+def test_empty_roi_and_exact_zero_features_return_unknown_without_svm(checkpoint):
     classifier = EditSourceClassifier(checkpoint[0], "cpu", B_SHA)
-    classifier.model = Mock(side_effect=AssertionError("empty view reached network"))
-    assert classifier.predict(None, torch.zeros(1, 1, 1, 1), None) == dict(
-        class_id=3, label="non-ai", confidence=None, probabilities=None, empty_view=True)
-    classifier.model.assert_not_called()
-
-
-@pytest.mark.parametrize("field,value", [("classes", list(reversed(CLASSES))),
-                                         ("architecture", "other"), ("view", "full"), ("size", 448)])
-def test_wrong_metadata_is_rejected(checkpoint, field, value):
-    path, saved = checkpoint
-    saved["args"][field] = value
-    torch.save(saved, path)
-    with pytest.raises(ValueError, match="Unsupported"):
-        EditSourceClassifier(path, "cpu", B_SHA)
-
-
-@pytest.mark.parametrize("field,value", [("dimension", 512), ("feature_blocks", [16, 512, 8]),
-                                         ("detector_sha256", "a" * 64)])
-def test_wrong_embedding_layout_or_frozen_detector_is_rejected(checkpoint, field, value):
-    path, saved = checkpoint
-    saved["args"]["cache"][field] = value
-    torch.save(saved, path)
-    with pytest.raises(ValueError, match="Unsupported"):
-        EditSourceClassifier(path, "cpu", B_SHA)
-
-
-def test_checkpoint_class_order_and_state_shapes_are_validated(checkpoint):
-    path, saved = checkpoint
-    original = deepcopy(saved)
-    saved["classes"] = tuple(reversed(CLASSES))
-    torch.save(saved, path)
-    with pytest.raises(ValueError, match="Unsupported"):
-        EditSourceClassifier(path, "cpu", B_SHA)
-    original["model"]["classifier.weight"] = torch.ones(4, 536)
-    torch.save(original, path)
-    with pytest.raises(RuntimeError, match="size mismatch"):
-        EditSourceClassifier(path, "cpu", B_SHA)
-
-
-@pytest.mark.parametrize("field,value", [("std", 0.), ("std", -1.), ("mean", float("nan")),
-                                         ("roi.projection.weight", float("inf"))])
-def test_invalid_weights_or_normalization_are_rejected(checkpoint, field, value):
-    path, saved = checkpoint
-    saved["model"][field].fill_(value)
-    torch.save(saved, path)
-    with pytest.raises(ValueError, match="Invalid"):
-        EditSourceClassifier(path, "cpu", B_SHA)
+    classifier.model = Mock()
+    expected = dict(class_id=None, label="unknown", confidence=None, probabilities=None, empty_view=True)
+    assert classifier.predict(None, torch.zeros(1, 1, 1, 1)) == expected
+    zero_maps = tuple(torch.zeros_like(value) for value in feature_maps())
+    assert classifier.predict(zero_maps, torch.ones(1, 1, SIZE, SIZE)) == expected
+    classifier.model.predict.assert_not_called()
 
 
 @pytest.mark.parametrize("mask", [torch.zeros(1, 8, 8), torch.zeros(2, 1, 8, 8),
                                   torch.zeros(1, 1, 0, 8), torch.full((1, 1, 8, 8), float("nan")),
-                                  torch.full((1, 1, 8, 8), 2.)])
-def test_invalid_mask_is_rejected_before_empty_fallback(checkpoint, mask):
+                                  torch.full((1, 1, 8, 8), 2.), torch.ones(1, 1, 384, 384)])
+def test_invalid_mask_is_rejected_before_prediction(checkpoint, mask):
     classifier = EditSourceClassifier(checkpoint[0], "cpu", B_SHA)
     with pytest.raises(ValueError, match="mask"):
         classifier.predict(None, mask)
@@ -211,13 +198,13 @@ def test_invalid_feature_layout_and_nonfinite_values_are_rejected():
         pool_features(maps, mask)
 
 
-@pytest.mark.parametrize("logits", [torch.tensor([[float("nan"), 0., 0., 0.]]), torch.zeros(1, 3)])
-def test_invalid_logits_are_rejected(checkpoint, logits):
+@pytest.mark.parametrize("prediction", [np.array([3]), np.array([4]), np.array([0, 1]), np.array([float("nan")])])
+def test_invalid_svm_predictions_are_rejected(checkpoint, prediction):
     classifier = EditSourceClassifier(checkpoint[0], "cpu", B_SHA)
-    classifier.model = Mock(return_value=logits)
+    classifier.model = Mock()
+    classifier.model.predict.return_value = prediction
     with pytest.raises(RuntimeError, match="invalid prediction"):
-        classifier.predict(feature_maps(), torch.ones(1, 1, SIZE, SIZE),
-                           np.zeros((SIZE, SIZE, 3), dtype=np.uint8))
+        classifier.predict(feature_maps(), torch.ones(1, 1, SIZE, SIZE))
 
 
 class StubEncoder(torch.nn.Module):

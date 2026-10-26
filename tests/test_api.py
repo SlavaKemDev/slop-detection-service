@@ -76,8 +76,10 @@ def wait_job(client, job_id):
     pytest.fail(f"Job {job_id} did not finish")
 
 
-def submit(client, payload=None, filename="image.png"):
-    response = client.post("/analyze", files={"file": (filename, image_bytes() if payload is None else payload)})
+def submit(client, payload=None, filename="image.png", telegram_user=None):
+    headers = {"X-Telegram-User": telegram_user} if telegram_user is not None else {}
+    response = client.post("/analyze", headers=headers,
+                           files={"file": (filename, image_bytes() if payload is None else payload)})
     assert response.status_code == 202, response.text
     return response.json()["job_id"]
 
@@ -85,6 +87,7 @@ def submit(client, payload=None, filename="image.png"):
 def test_worker_returns_binary_native_mask_and_overlay(worker_client):
     response = wait_job(worker_client, submit(worker_client))
     assert response.json()["queue_position"] is None
+    assert response.json()["queue_ahead"] is None
     body = response.json()["result"]
     assert body["manipulated"] is True
     assert body["area_fraction"] == 24 / (40 * 24)
@@ -98,15 +101,17 @@ def test_worker_returns_binary_native_mask_and_overlay(worker_client):
     assert response.headers["cache-control"] == "no-store"
     mask = Image.open(io.BytesIO(base64.b64decode(body["mask_base64"])))
     overlay = Image.open(io.BytesIO(base64.b64decode(body["overlay_base64"])))
+    preview = Image.open(io.BytesIO(base64.b64decode(body["preview_base64"])))
     assert mask.mode == "L" and mask.size == overlay.size == (40, 24)
+    assert preview.mode == "RGB" and preview.size == (40, 24)
     assert set(np.unique(mask)) == {0, 255}
     np.testing.assert_array_equal(np.asarray(overlay)[0, 0], [171, 205, 238])
 
 
 @pytest.mark.parametrize("positive_pixels,label,manipulated", [
     (0, "ps", False),
-    (1, "ps", True),
-    (99, "ps", True),
+    (1, "ps", False),
+    (99, "ps", False),
     (100, "ps", True),
     (101, "ps", True),
     (999, "ps", True),
@@ -114,25 +119,25 @@ def test_worker_returns_binary_native_mask_and_overlay(worker_client):
     (1001, "ps", True),
     (5000, "ps", True),
     (0, "non-ai", False),
-    (1, "non-ai", True),
-    (99, "non-ai", True),
+    (1, "non-ai", False),
+    (99, "non-ai", False),
     (100, "non-ai", True),
     (101, "non-ai", True),
     (999, "non-ai", True),
     (1000, "non-ai", True),
     (1001, "non-ai", True),
     (5000, "non-ai", True),
-    (99, "flux1dev", True),
+    (99, "flux1dev", False),
     (100, "flux1dev", True),
     (101, "flux1filldev", True),
     (0, None, False),
-    (1, None, True),
-    (99, None, True),
+    (1, None, False),
+    (99, None, False),
     (100, None, True),
-    (99, "unknown", True),
+    (99, "unknown", False),
     (100, "unknown", True),
 ])
-def test_verdict_uses_nonempty_mask_and_source_without_area_thresholds(
+def test_verdict_uses_one_percent_cutoff_independently_of_source(
         positive_pixels, label, manipulated):
     image = Image.new("RGB", (100, 100), "#abcdee")
     mask = np.zeros((100, 100), dtype=np.uint8)
@@ -170,6 +175,65 @@ def test_roi_metadata_uses_image_coordinates_without_changing_pngs():
     decoded_mask = Image.open(io.BytesIO(base64.b64decode(with_roi["mask_base64"])))
     np.testing.assert_array_equal(np.asarray(decoded_mask), mask)
     assert decoded_mask.mode == "L" and decoded_mask.size == image.size
+    assert with_roi["preview_base64"] != without_roi["preview_base64"]
+
+
+def test_preview_matches_viewer_fill_outline_and_dashed_roi_without_changing_inputs():
+    image = Image.new("RGB", (100, 80), "white")
+    mask = np.zeros((80, 100), dtype=np.uint8)
+    mask[20:40, 20:40] = 255
+    original_mask = mask.copy()
+
+    preview = worker.result_preview(image, mask, (50, 10, 40, 50))
+
+    assert preview.getpixel((5, 5)) == (255, 255, 255)
+    np.testing.assert_allclose(preview.getpixel((30, 30)), [245, 153, 221], atol=1)
+    assert preview.getpixel((20, 30)) == (230, 0, 169)
+    assert preview.getpixel((19, 30)) == (20, 20, 20)
+    assert preview.getpixel((18, 30)) == (255, 255, 255)
+    assert preview.getpixel((52, 10)) == (255, 207, 64)
+    assert preview.getpixel((52, 9)) == (51, 42, 20)
+    assert preview.getpixel((59, 10)) == (255, 255, 255)
+    assert image.getpixel((30, 30)) == (255, 255, 255)
+    np.testing.assert_array_equal(mask, original_mask)
+    assert worker.result_preview(image, mask, None).getpixel((52, 10)) == (255, 255, 255)
+
+
+def test_preview_downscales_image_mask_and_roi_together():
+    image = Image.new("RGB", (3200, 320), "white")
+    mask = np.zeros((320, 3200), dtype=np.uint8)
+    mask[80:240, 800:1600] = 255
+
+    preview = worker.result_preview(image, mask, (1800, 64, 800, 128))
+
+    assert preview.size == (1600, 160)
+    np.testing.assert_allclose(preview.getpixel((600, 80)), [245, 153, 221], atol=1)
+    assert preview.getpixel((400, 80)) == (230, 0, 169)
+    assert preview.getpixel((399, 80)) == (20, 20, 20)
+    assert preview.getpixel((902, 32)) == (255, 207, 64)
+    assert preview.getpixel((909, 32)) == (255, 255, 255)
+
+
+@pytest.mark.parametrize("size", [(3200, 16), (16, 3200)])
+def test_preview_pads_extreme_aspect_ratios_for_telegram(size):
+    image = Image.new("RGB", size, "#abcdee")
+    mask = np.zeros((image.height, image.width), dtype=np.uint8)
+
+    preview = worker.result_preview(image, mask, None)
+
+    assert max(preview.size) == 1600
+    assert min(preview.size) == 80
+    assert preview.getpixel((0, 0)) == (255, 255, 255)
+    assert preview.getpixel((preview.width // 2, preview.height // 2)) == (171, 205, 238)
+
+
+def test_preview_png_fits_telegram_photo_size_limit_for_noisy_image():
+    pixels = np.random.default_rng(123).integers(0, 256, size=(1601, 1601, 3), dtype=np.uint8)
+    preview = worker.result_preview(Image.fromarray(pixels), np.zeros((1601, 1601), np.uint8), None)
+    encoded = worker.png_base64(preview)
+
+    assert preview.mode == "RGB" and preview.size == (1600, 1600)
+    assert len(base64.b64decode(encoded)) < 10_000_000
 
 
 @pytest.mark.parametrize("payload,status", [(b"not an image", 422), (b"", 422),
@@ -281,7 +345,9 @@ def test_exif_orientation_matches_mask_and_overlay(worker_client, orientation, s
     assert (result["width"], result["height"]) == size
     mask = Image.open(io.BytesIO(base64.b64decode(result["mask_base64"])))
     overlay = Image.open(io.BytesIO(base64.b64decode(result["overlay_base64"])))
+    preview = Image.open(io.BytesIO(base64.b64decode(result["preview_base64"])))
     assert mask.size == overlay.size == size
+    assert preview.size == size and preview.getpixel((0, 0)) == top_left
     assert overlay.getpixel((0, 0)) == top_left
     assert not overlay.getexif().get(274)
     assert worker.decode_image(stream.getvalue()).getexif().get(274, 1) == 1
@@ -305,14 +371,103 @@ def test_inference_failure_hides_backend_details_and_allows_next_job(monkeypatch
     assert response.json()["status"] == "error"
     assert response.json()["error_status"] == 500
     assert response.json()["queue_position"] is None
+    assert response.json()["queue_ahead"] is None
     assert "error" in response.json() and "private" not in response.text
     monkeypatch.setattr(detector, "predict", Detector().predict)
     assert wait_job(worker_client, submit(worker_client)).json()["status"] == "done"
 
 
 def test_invalid_image_does_not_block_next_job(worker_client):
-    assert wait_job(worker_client, submit(worker_client, b"bad")).json()["status"] == "error"
-    assert wait_job(worker_client, submit(worker_client)).json()["status"] == "done"
+    assert wait_job(worker_client, submit(worker_client, b"bad", telegram_user="user:456")).json()["status"] == "error"
+    worker_client.portal.call(worker.app.state.queue.join)
+    assert not worker.app.state.telegram_pending
+    assert wait_job(worker_client, submit(worker_client, telegram_user="user:456")).json()["status"] == "done"
+
+
+def test_telegram_limit_covers_queued_and_running_jobs_without_bot_state(monkeypatch, worker_client):
+    monkeypatch.setattr(worker, "QUEUE_SIZE", 3)
+    entered, release = threading.Event(), threading.Event()
+
+    def predict(image):
+        entered.set()
+        assert release.wait(5)
+        return Detector().predict(image)
+
+    monkeypatch.setattr(worker.app.state.detector, "predict", predict)
+    first = submit(worker_client, telegram_user="user:456")
+    try:
+        assert entered.wait(2)
+        second = submit(worker_client, telegram_user="chat:-10001")
+        third = submit(worker_client, telegram_user="user:789")
+        assert worker_client.get(f"/jobs/{first}").json()["status"] == "running"
+        assert worker_client.get(f"/jobs/{second}").json()["status"] == "pending"
+        # A fresh bot request only needs the same header; no bot process state is involved.
+        for owner in ("user:456", "chat:-10001"):
+            duplicate = worker_client.post("/analyze", headers={"X-Telegram-User": owner},
+                                           files={"file": ("image.png", image_bytes())})
+            assert duplicate.status_code == 429
+            assert "уже в очереди" in duplicate.json()["detail"]
+        assert worker.app.state.telegram_pending == {"user:456", "chat:-10001", "user:789"}
+    finally:
+        release.set()
+    for job_id in (first, second, third):
+        body = wait_job(worker_client, job_id).json()
+        assert body["status"] == "done"
+        assert "telegram_user" not in body
+    worker_client.portal.call(worker.app.state.queue.join)
+    assert not worker.app.state.telegram_pending
+    assert wait_job(worker_client, submit(worker_client, telegram_user="user:456")).json()["status"] == "done"
+
+
+def test_telegram_admission_reserves_before_upload_write(monkeypatch, worker_app):
+    entered, release = threading.Event(), threading.Event()
+    original = worker.save_input
+
+    def slow_write(source, path):
+        entered.set()
+        assert release.wait(5)
+        return original(source, path)
+
+    monkeypatch.setattr(worker, "save_input", slow_write)
+
+    async def check():
+        async with worker.lifespan(worker_app):
+            first = UploadFile(filename="first.png", file=io.BytesIO(image_bytes()))
+            duplicate = UploadFile(filename="duplicate.png", file=io.BytesIO(image_bytes()))
+            task = asyncio.create_task(worker.analyze(first, "user:456"))
+            try:
+                assert await asyncio.to_thread(entered.wait, 2)
+                with pytest.raises(HTTPException) as error:
+                    await worker.analyze(duplicate, "user:456")
+                assert error.value.status_code == 429
+                assert duplicate.file.closed
+                assert worker_app.state.telegram_pending == {"user:456"}
+            finally:
+                release.set()
+                await asyncio.wait_for(task, 3)
+            await worker_app.state.queue.join()
+            assert not worker_app.state.telegram_pending
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("earlier_status,expected", [
+    (None, 0), ("pending", 1), ("running", 1), ("done", 0), ("error", 0),
+])
+def test_queue_ahead_counts_only_earlier_active_jobs(monkeypatch, earlier_status, expected):
+    ticket = 1 if earlier_status is None else 2
+    jobs = {"current": {"status": "pending", "ticket": ticket},
+            "later": {"status": "pending", "ticket": ticket + 1}}
+    if earlier_status is not None:
+        jobs["earlier"] = {"status": earlier_status, "ticket": 1}
+    monkeypatch.setattr(worker.app.state, "jobs", jobs, raising=False)
+    monkeypatch.setattr(worker.app.state, "dequeued_count",
+                        int(earlier_status not in {None, "pending"}), raising=False)
+
+    response = asyncio.run(worker.get_job("current"))
+
+    assert response["queue_ahead"] == expected
+    assert response["queue_position"] == 1 + int(earlier_status == "pending")
 
 
 def test_queue_limit_includes_running_job_and_processes_in_order(monkeypatch, worker_client):
@@ -342,18 +497,23 @@ def test_queue_limit_includes_running_job_and_processes_in_order(monkeypatch, wo
         return original_put(job_id)
 
     monkeypatch.setattr(worker.app.state.queue, "put_nowait", put)
-    rejected = worker_client.post("/analyze", files={"file": ("rejected.png", image_bytes())})
+    rejected = worker_client.post("/analyze", headers={"X-Telegram-User": "user:456"},
+                                  files={"file": ("rejected.png", image_bytes())})
     assert rejected.status_code == 429
     assert not worker.app.state.jobs
+    assert not worker.app.state.telegram_pending
     first = submit(worker_client, image_bytes(size=(40, 24)))
     try:
         assert entered.wait(2)
         second = submit(worker_client, image_bytes(size=(41, 24)))
         third = submit(worker_client, image_bytes(size=(42, 24)))
         assert worker_client.get(f"/jobs/{first}").json()["queue_position"] == 0
+        assert worker_client.get(f"/jobs/{first}").json()["queue_ahead"] == 0
         assert worker_client.get(f"/jobs/{second}").json()["status"] == "pending"
         assert worker_client.get(f"/jobs/{second}").json()["queue_position"] == 1
+        assert worker_client.get(f"/jobs/{second}").json()["queue_ahead"] == 1
         assert worker_client.get(f"/jobs/{third}").json()["queue_position"] == 2
+        assert worker_client.get(f"/jobs/{third}").json()["queue_ahead"] == 2
         rejected = worker_client.post("/analyze", files={"file": ("fourth.png", image_bytes())})
         assert rejected.status_code == 429
         assert rejected.headers["retry-after"] == "2"
@@ -362,14 +522,18 @@ def test_queue_limit_includes_running_job_and_processes_in_order(monkeypatch, wo
         release.set()
         assert second_entered.wait(2)
         assert worker_client.get(f"/jobs/{first}").json()["queue_position"] is None
+        assert worker_client.get(f"/jobs/{first}").json()["queue_ahead"] is None
         assert worker_client.get(f"/jobs/{second}").json()["queue_position"] == 0
+        assert worker_client.get(f"/jobs/{second}").json()["queue_ahead"] == 0
         assert worker_client.get(f"/jobs/{third}").json()["queue_position"] == 1
+        assert worker_client.get(f"/jobs/{third}").json()["queue_ahead"] == 1
     finally:
         release.set()
         second_release.set()
     assert wait_job(worker_client, first).json()["status"] == "done"
     assert wait_job(worker_client, second).json()["status"] == "done"
     assert wait_job(worker_client, third).json()["queue_position"] is None
+    assert worker_client.get(f"/jobs/{third}").json()["queue_ahead"] is None
     assert calls == [40, 41, 42]
 
 
@@ -463,7 +627,8 @@ def test_production_lifespan_loads_and_predicts_on_same_worker_thread(monkeypatc
     assert threads["load"] != threading.get_ident()
 
 
-def test_failed_input_write_releases_admission_and_removes_partial_file(monkeypatch, worker_client):
+@pytest.mark.parametrize("telegram_user", [None, "user:456"])
+def test_failed_input_write_releases_admission_and_removes_partial_file(monkeypatch, worker_client, telegram_user):
     original = worker.save_input
     failed = []
 
@@ -475,13 +640,15 @@ def test_failed_input_write_releases_admission_and_removes_partial_file(monkeypa
         return original(source, path)
 
     monkeypatch.setattr(worker, "save_input", fail_first_write)
-    response = worker_client.post("/analyze", files={"file": ("image.png", image_bytes())})
+    headers = {"X-Telegram-User": telegram_user} if telegram_user is not None else {}
+    response = worker_client.post("/analyze", headers=headers, files={"file": ("image.png", image_bytes())})
     assert response.status_code == 503
     assert "private" not in response.text
     assert failed and not failed[0].exists()
     assert not worker.app.state.jobs
     assert worker.app.state.inflight == 0
-    assert wait_job(worker_client, submit(worker_client)).json()["status"] == "done"
+    assert not worker.app.state.telegram_pending
+    assert wait_job(worker_client, submit(worker_client, telegram_user=telegram_user)).json()["status"] == "done"
 
 
 def test_finished_jobs_expire_while_worker_is_idle(monkeypatch, worker_app):
@@ -544,9 +711,9 @@ def test_shutdown_finishes_active_and_rejects_queued_jobs(monkeypatch, worker_ap
 
     def run_client():
         with TestClient(worker_app) as client:
-            job_ids.append(submit(client))
+            job_ids.append(submit(client, telegram_user="user:456"))
             assert entered.wait(2)
-            job_ids.append(submit(client, image_bytes(size=(41, 24))))
+            job_ids.append(submit(client, image_bytes(size=(41, 24)), telegram_user="user:789"))
             exiting.set()
 
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -567,6 +734,7 @@ def test_shutdown_finishes_active_and_rejects_queued_jobs(monkeypatch, worker_ap
     assert worker_app.state.jobs[job_ids[1]]["status"] == "error"
     assert worker_app.state.jobs[job_ids[1]]["error_status"] == 503
     assert worker_app.state.inflight == 0
+    assert not worker_app.state.telegram_pending
     assert not any((worker_app.state.jobs_dir / job_id).exists() for job_id in job_ids)
 
 
@@ -581,7 +749,8 @@ def test_startup_cleans_only_recognized_job_files(worker_app, tmp_path):
         assert unrelated.read_bytes() == b"keep this"
 
 
-def test_cancelled_submit_waits_for_write_then_removes_file(monkeypatch, worker_app):
+@pytest.mark.parametrize("telegram_user", [None, "user:456"])
+def test_cancelled_submit_waits_for_write_then_removes_file(monkeypatch, worker_app, telegram_user):
     entered, release = threading.Event(), threading.Event()
     original = worker.save_input
 
@@ -595,7 +764,8 @@ def test_cancelled_submit_waits_for_write_then_removes_file(monkeypatch, worker_
     async def check():
         async with worker.lifespan(worker_app):
             upload = UploadFile(filename="image.png", file=io.BytesIO(image_bytes()))
-            task = asyncio.create_task(worker.analyze(upload))
+            task = asyncio.create_task(worker.analyze(upload) if telegram_user is None
+                                       else worker.analyze(upload, telegram_user))
             try:
                 assert await asyncio.to_thread(entered.wait, 2)
                 task.cancel()
@@ -606,6 +776,7 @@ def test_cancelled_submit_waits_for_write_then_removes_file(monkeypatch, worker_
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 3)
             assert worker_app.state.inflight == 0
+            assert not worker_app.state.telegram_pending
             assert not worker_app.state.jobs
             assert not list(worker_app.state.jobs_dir.iterdir())
             assert upload.file.closed
@@ -665,6 +836,7 @@ def test_gateway_forwards_mask_roi_and_edit_source_together(monkeypatch):
             return httpx.Response(202, json={"job_id": "a" * 32})
         assert request.method == "GET" and request.url.path == "/jobs/" + "a" * 32
         return httpx.Response(200, json={"job_id": "a" * 32, "status": "done", "queue_position": None,
+                                        "queue_ahead": None,
                                         "result": expected})
 
     original = httpx.AsyncClient
@@ -679,7 +851,43 @@ def test_gateway_forwards_mask_roi_and_edit_source_together(monkeypatch):
     assert response.headers["content-type"].startswith("application/json")
     assert response.headers["cache-control"] == "no-store"
     assert response.json() == {"job_id": "a" * 32, "status": "done", "queue_position": None,
-                               "result": expected}
+                               "queue_ahead": None, "result": expected}
+
+
+@pytest.mark.parametrize("telegram_user", [None, "user:456", "chat:-10001"])
+def test_gateway_forwards_optional_telegram_owner(monkeypatch, telegram_user):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        assert request.method == "POST" and request.url.path == "/analyze"
+        assert request.headers.get("X-Telegram-User") == telegram_user
+        return httpx.Response(202, json={"job_id": "a" * 32})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(gateway.httpx, "AsyncClient", lambda **kwargs: original(
+        **kwargs, transport=httpx.MockTransport(respond)))
+    headers = {"X-Telegram-User": telegram_user} if telegram_user is not None else {}
+    with TestClient(gateway.app) as client:
+        response = client.post("/api/analyze", headers=headers, files={"file": ("image", image_bytes())})
+    assert response.status_code == 202
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("target", ["gateway", "worker"])
+@pytest.mark.parametrize("telegram_user", ["456", "user:", "user:abc", "other:456", "user:" + "1" * 60])
+def test_api_rejects_invalid_telegram_owner(monkeypatch, worker_app, target, telegram_user):
+    def respond(request):
+        pytest.fail("An invalid Telegram owner must not reach inference")
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(gateway.httpx, "AsyncClient", lambda **kwargs: original(
+        **kwargs, transport=httpx.MockTransport(respond)))
+    app, path = (gateway.app, "/api/analyze") if target == "gateway" else (worker_app, "/analyze")
+    with TestClient(app) as client:
+        response = client.post(path, headers={"X-Telegram-User": telegram_user},
+                               files={"file": ("image", image_bytes())})
+    assert response.status_code == 422
 
 
 def test_mode_is_not_part_of_public_api():
@@ -701,12 +909,28 @@ def test_region_metadata_does_not_drop_small_or_distant_components():
 
 
 @pytest.mark.parametrize("empty_view,status", [(True, "unavailable"), (False, "disagrees")])
-def test_classifier_does_not_suppress_segmentation(empty_view, status):
+def test_classifier_does_not_override_ai_verdict(empty_view, status):
     mask = np.zeros((24, 40), dtype=np.uint8)
-    mask[1, 1] = 255
+    mask[1:3, 1:6] = 255
     prediction = SimpleNamespace(mask=mask, inference_ms=1, roi=None,
                                  edit_source=dict(label="non-ai", empty_view=empty_view))
     body = worker.prediction_result(Image.new("RGB", (40, 24)), prediction, Detector())
     assert body["manipulated"] is True
     assert body["attribution_status"] == status
-    assert body["regions"] == [dict(x=1, y=1, width=1, height=1, pixels=1)]
+    assert body["regions"] == [dict(x=1, y=1, width=5, height=2, pixels=10)]
+
+
+def test_subthreshold_mask_is_genuine_even_with_dominant_ai_source():
+    mask = np.zeros((100, 100), dtype=np.uint8)
+    mask.flat[:99] = 255
+    source = dict(label="flux1dev", probabilities={
+        "ps": 0.01, "flux1dev": 0.97, "flux1filldev": 0.01, "non-ai": 0.01})
+    prediction = SimpleNamespace(mask=mask, inference_ms=1, roi=None, edit_source=source)
+
+    body = worker.prediction_result(Image.new("RGB", (100, 100)), prediction, Detector())
+
+    assert body["manipulated"] is False
+    assert body["area_fraction"] == 0.0099
+    assert body["attribution_status"] == "unavailable"
+    assert body["edit_source"] == source
+    assert body["regions"] == [dict(x=0, y=0, width=99, height=1, pixels=99)]

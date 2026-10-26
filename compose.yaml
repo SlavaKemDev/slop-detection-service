@@ -34,6 +34,22 @@ services:
       - /tmp
     restart: unless-stopped
 
+  bot:
+    profiles: [telegram]
+    build:
+      context: .
+      dockerfile: services/bot/Dockerfile
+    environment:
+      API_URL: http://api:8000
+      BOT_TOKEN: ${BOT_TOKEN:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+
   inference:
     build:
       context: .
@@ -42,7 +58,7 @@ services:
       DEVICE: cpu
       JOBS_DIR: /data/jobs
       MODEL_PATH: /app/services/inference/models/A.pth
-      EDIT_SOURCE_MODEL_PATH: /app/services/inference/models/edit_source/best.pth
+      EDIT_SOURCE_MODEL_PATH: /app/services/inference/models/edit_source/best.joblib
     volumes:
       - jobs:/data/jobs
       - type: bind
@@ -58,8 +74,8 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ./services/inference/models/edit_source/best.pth
-        target: /app/services/inference/models/edit_source/best.pth
+        source: ./services/inference/models/edit_source/best.joblib
+        target: /app/services/inference/models/edit_source/best.joblib
         read_only: true
         bind:
           create_host_path: false

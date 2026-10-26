@@ -25,9 +25,11 @@
         })[c],
     );
   const percent = (value) =>
-    value > 0 && value < 0.0001
-      ? "< 0,01 %"
-      : `${(value * 100).toLocaleString("ru-RU", { maximumFractionDigits: 2 })} %`;
+    value >= 0.00995 && value < 0.01
+      ? "< 1 %"
+      : value > 0 && value < 0.0001
+        ? "< 0,01 %"
+        : `${(value * 100).toLocaleString("ru-RU", { maximumFractionDigits: 2 })} %`;
   function validBox(box, width, height) {
     return (
       !!box &&
@@ -50,7 +52,7 @@
     );
   }
   function summary(data) {
-    const positive = data.area_fraction > 0;
+    const positive = data.area_fraction >= 0.01;
     const source = data.edit_source;
     const unavailable =
       !source || source.empty_view || !classes.includes(source.label);
@@ -59,22 +61,21 @@
       positive,
       disagreement,
       title: positive
-        ? "Есть признаки правки"
-        : "Изменения не найдены",
-      description: positive
-        ? ""
-        : "Это не подтверждает подлинность фотографии.",
+        ? "Вероятная ИИ-генерация"
+        : "Вероятно, настоящее изображение",
       attribution: !positive
-        ? "Способ изменения не определяется"
+        ? "Источник генерации не определяется"
         : unavailable
-          ? "Не удалось определить"
-          : labels[source.label],
+          ? "Источник генерации недоступен"
+          : disagreement
+            ? "Нет уверенности в источнике генерации"
+            : labels[source.label],
       note: !positive
         ? ""
         : unavailable
-          ? "Это не подтверждает отсутствие правки."
+          ? "Не удалось получить оценку источника генерации."
           : disagreement
-            ? "Подозрительные области найдены, но ИИ-редактирование не подтверждено."
+            ? "Модель не смогла уверенно определить источник генерации."
             : "",
       probabilities:
         positive && !unavailable && validProbabilities(source.probabilities)

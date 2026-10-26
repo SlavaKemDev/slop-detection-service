@@ -5,6 +5,7 @@ services/**/__pycache__/
 services/**/*.pyc
 services/**/.venv/
 services/**/*.pth
+services/**/*.joblib
 services/**/*.pt
 services/**/*.partial
 services/**/*.zip
