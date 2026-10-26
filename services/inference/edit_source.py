@@ -1,33 +1,20 @@
-"""Attribution from masked native RGB fused with the existing B384 detector features."""
+"""Trusted SVM attribution from same-pass, mask-pooled B352 detector features."""
 
+import json
 from pathlib import Path
 
 import numpy as np
 import torch
 from torch.nn import functional as F
 
+from .prepare_model import sha256
 
-CLASSES = ("ps", "flux1dev", "flux1filldev", "non-ai")
-BACKBONE = "mobilenetv3_small_100.lamb_in1k"
-ARCHITECTURE = BACKBONE + "+frozen_b_roi536"
+
+CLASSES = ("ps", "flux1dev", "flux1filldev")
 FEATURE_BLOCKS = (512, 16, 8)
 FEATURE_DIM = sum(FEATURE_BLOCKS)
-SIZE = 384
-MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-
-
-def roi_input(rgb: np.ndarray, mask: np.ndarray):
-    """Match training's masked native ImageNet RGB plus binary occupancy, without resize."""
-    rgb, mask = np.asarray(rgb), np.asarray(mask)
-    if rgb.shape != (SIZE, SIZE, 3) or rgb.dtype != np.uint8:
-        raise ValueError("RGB ROI must be a native uint8 384x384x3 array")
-    if mask.shape != (SIZE, SIZE):
-        raise ValueError("mask must match the native 384x384 RGB ROI")
-    occupancy = (mask > 0).astype(np.float32)[..., None]
-    features = np.concatenate((((rgb.astype(np.float32) / 255 - MEAN) / STD)
-                               * occupancy, occupancy), axis=2)
-    return torch.from_numpy(np.ascontiguousarray(features.transpose(2, 0, 1)))
+SIZE = 352
+RELEASE = "roi_soup_r480x_fill_nogate"
 
 
 def pool_features(feature_maps, mask):
@@ -56,7 +43,7 @@ def pool_features(feature_maps, mask):
 
 
 class FeatureSegmenter(torch.nn.Module):
-    """Read B's original intermediate tensors without repeating or changing its forward."""
+    """Capture B tensors once; CUDA graph replay updates their retained storage in place."""
 
     def __init__(self, segmenter):
         super().__init__()
@@ -87,49 +74,49 @@ class FeatureSegmenter(torch.nn.Module):
         return result
 
 
-class RoiEmbeddingClassifier(torch.nn.Module):
-    def __init__(self, roi):
-        super().__init__()
-        self.register_buffer("mean", torch.zeros(FEATURE_DIM))
-        self.register_buffer("std", torch.ones(FEATURE_DIM))
-        self.roi_dim = roi.get_classifier().in_features
-        if self.roi_dim != 1024:
-            raise ValueError("ROI backbone must expose 1024 pre-logit features")
-        roi.reset_classifier(0)
-        self.roi = roi
-        self.classifier = torch.nn.Linear(self.roi_dim + FEATURE_DIM, len(CLASSES))
-
-    def forward(self, images, embeddings):
-        rgb_features = self.roi(images)
-        if rgb_features.shape != (images.shape[0], self.roi_dim):
-            raise RuntimeError("ROI backbone returned an unexpected pre-logit shape")
-        normalized = (embeddings.detach().float() - self.mean) / self.std
-        return self.classifier(torch.cat((rgb_features, normalized), dim=1))
-
-
 class EditSourceClassifier:
     def __init__(self, checkpoint: Path, device: str, detector_sha256: str):
-        import timm
+        import joblib
+        from sklearn.pipeline import Pipeline
+        from sklearn.preprocessing import StandardScaler
+        from sklearn.svm import SVC
 
-        # The caller verifies the release size and SHA256 before loading.
-        saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
-        args = saved["args"]
-        cache = args["cache"]
-        if (tuple(saved["classes"]) != CLASSES or tuple(args["classes"]) != CLASSES
-                or args["architecture"] != ARCHITECTURE or args["view"] != "roi" or args["size"] != SIZE
-                or cache["dimension"] != FEATURE_DIM
-                or tuple(cache["feature_blocks"]) != FEATURE_BLOCKS
-                or cache["detector_sha256"] != detector_sha256):
-            raise ValueError("Unsupported edit-source architecture, class order, embedding layout or B checkpoint")
-        self.classes = tuple(saved["classes"])
-        self.device = device
-        roi = timm.create_model(BACKBONE, pretrained=False, in_chans=4, num_classes=len(CLASSES))
-        self.model = RoiEmbeddingClassifier(roi)
-        self.model.load_state_dict(saved["model"], strict=True)
-        if (any(not torch.isfinite(value).all() for value in self.model.state_dict().values())
-                or (self.model.std <= 0).any()):
-            raise ValueError("Invalid edit-source weights or normalization")
-        self.model = self.model.to(device).eval()
+        checkpoint = Path(checkpoint)
+        manifest = json.loads((checkpoint.parent / "manifest.json").read_text())
+        if (manifest.get("segmenter_release") != RELEASE or manifest.get("roi_size") != SIZE
+                or manifest.get("classes") != list(CLASSES)
+                or manifest.get("feature_dimension") != FEATURE_DIM
+                or manifest.get("feature_blocks") != list(FEATURE_BLOCKS)
+                or manifest.get("detector_sha256") != detector_sha256
+                or manifest.get("segmenter_manifest_sha256") != sha256(checkpoint.parent.parent / "manifest.json")):
+            raise ValueError("Unsupported source release, ROI size, feature layout or B checkpoint")
+        expected = manifest["checkpoint"]
+        if (checkpoint.name != "best.joblib" or expected["name"] != checkpoint.name
+                or expected.get("weight_source") != "sklearn" or expected["bytes"] != checkpoint.stat().st_size
+                or expected["sha256"] != sha256(checkpoint)):
+            raise ValueError("Source checkpoint does not match the trusted release manifest")
+        saved = joblib.load(checkpoint)
+        if (not isinstance(saved, dict) or tuple(saved.get("classes", ())) != CLASSES
+                or saved.get("feature_dimension") != FEATURE_DIM
+                or saved.get("empty_unknown_fallback") is not True
+                or "zero_non_ai_fallback" in saved):
+            raise ValueError("Unsupported source artifact classes, dimensions or empty-vector policy")
+        model = saved.get("model")
+        if not isinstance(model, Pipeline) or list(model.named_steps) != ["scaler", "classifier"]:
+            raise ValueError("Source model must be StandardScaler followed by RBF SVC")
+        scaler, classifier = model.named_steps["scaler"], model.named_steps["classifier"]
+        if (not isinstance(scaler, StandardScaler) or not scaler.with_mean or not scaler.with_std
+                or not isinstance(classifier, SVC)
+                or classifier.kernel != "rbf" or classifier.C != 10 or classifier.gamma != .001
+                or classifier.probability or getattr(model, "n_features_in_", None) != FEATURE_DIM
+                or not np.array_equal(classifier.classes_, np.arange(len(CLASSES)))):
+            raise ValueError("Unsupported source SVM parameters, dimensions or class order")
+        if (scaler.mean_.shape != (FEATURE_DIM,) or scaler.scale_.shape != (FEATURE_DIM,)
+                or not np.isfinite(scaler.mean_).all() or not np.isfinite(scaler.scale_).all()
+                or (scaler.scale_ <= 0).any() or not np.isfinite(classifier.support_vectors_).all()
+                or not np.isfinite(classifier.dual_coef_).all() or not np.isfinite(classifier.intercept_).all()):
+            raise ValueError("Invalid source scaling or SVM coefficients")
+        self.classes, self.model = CLASSES, model
 
     @torch.inference_mode()
     def predict(self, feature_maps, mask: torch.Tensor, rgb_roi: np.ndarray | None = None) -> dict:
@@ -138,17 +125,18 @@ class EditSourceClassifier:
         if not torch.isfinite(mask).all() or (mask < 0).any() or (mask > 1).any():
             raise ValueError("mask occupancy must be finite and in [0, 1]")
         if not mask.any():
-            return {"class_id": 3, "label": "non-ai", "confidence": None,
+            return {"class_id": None, "label": "unknown", "confidence": None,
                     "probabilities": None, "empty_view": True}
-        embeddings = pool_features(feature_maps, mask).to(self.device)
-        image = roi_input(rgb_roi, mask[0, 0].detach().cpu().numpy()).unsqueeze(0).to(self.device)
-        with torch.autocast(self.device, dtype=torch.float16, enabled=self.device == "cuda"):
-            logits = self.model(image, embeddings)
-        if logits.shape != (1, len(self.classes)) or not torch.isfinite(logits).all():
+        if mask.shape[-2:] != (SIZE, SIZE):
+            raise ValueError("source mask must cover the native B352 ROI")
+        embeddings = pool_features(feature_maps, mask).cpu().numpy()
+        if not embeddings.any():
+            return {"class_id": None, "label": "unknown", "confidence": None,
+                    "probabilities": None, "empty_view": True}
+        prediction = np.asarray(self.model.predict(embeddings))
+        if prediction.shape != (1,) or not np.isin(prediction, np.arange(len(self.classes))).all():
             raise RuntimeError("Edit-source model returned an invalid prediction")
-        probabilities = logits.float().softmax(1)[0]
-        index = int(probabilities.argmax().item())
-        scores = probabilities.tolist()
+        index = int(prediction[0])
         return {"class_id": index, "label": self.classes[index],
-                "confidence": scores[index], "probabilities": dict(zip(self.classes, scores)),
+                "confidence": None, "probabilities": None,
                 "empty_view": False}

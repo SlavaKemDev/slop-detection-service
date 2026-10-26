@@ -27,10 +27,10 @@ NonSlop проверяет фотографии на ИИ-изменения, в
 Архив модели и файлы весов передаются отдельно. Разместите их по путям:
 
 ```text
-services/inference/artifacts/roi_soup_sel_source.zip
+services/inference/artifacts/roi_soup_r480x_fill_source.zip
 services/inference/models/A.pth
 services/inference/models/B.pth
-services/inference/models/edit_source/best.pth
+services/inference/models/edit_source/best.joblib
 ```
 
 Один раз выполните подготовку:
@@ -38,9 +38,9 @@ services/inference/models/edit_source/best.pth
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/app" -w /app \
   python:3.11-slim python -m services.inference.prepare_model \
-  services/inference/artifacts/roi_soup_sel_source.zip \
+  services/inference/artifacts/roi_soup_r480x_fill_source.zip \
   services/inference/models/A.pth services/inference/models/B.pth \
-  --classifier services/inference/models/edit_source/best.pth
+  --classifier services/inference/models/edit_source/best.joblib
 ```
 
 ### CPU: Linux и macOS

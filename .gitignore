@@ -219,5 +219,6 @@ services/inference/models/*.pth
 services/inference/models/*.pt
 services/inference/models/*.partial
 services/inference/models/**/*.pth
+services/inference/models/**/*.joblib
 services/inference/models/**/*.partial
 services/inference/artifacts/
