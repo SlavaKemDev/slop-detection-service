@@ -611,6 +611,69 @@ details[open] > summary {
 .region-section {
   margin-top: 8px;
 }
+.inspection-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+#hold-original {
+  touch-action: none;
+  user-select: none;
+}
+#hold-original[aria-pressed="true"] {
+  background: var(--accent);
+  color: white;
+}
+.region-markers {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.region-marker {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 28px;
+  height: 28px;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: #1e293b;
+  color: white;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 0;
+  pointer-events: auto;
+  box-shadow:
+    0 0 0 1px #1e293b,
+    0 2px 5px #0008;
+}
+.region-marker[aria-pressed="true"],
+.region-marker.hovered {
+  background: #a6007d;
+  outline: 2px solid white;
+}
+.region-highlight {
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid white;
+  outline: 2px solid #a6007d;
+  background: #e600a90d;
+}
+.region-item.hovered {
+  border-color: #a6007d;
+  background: #fff0fb;
+}
+.regions {
+  position: relative;
+}
+#copy-fallback {
+  width: 100%;
+  min-height: 110px;
+  padding: 8px;
+  font: inherit;
+}
 .explanation-panel {
   margin: 16px 0;
   padding: 14px;

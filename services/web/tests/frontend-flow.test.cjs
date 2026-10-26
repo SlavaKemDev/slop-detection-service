@@ -8,6 +8,105 @@ const html = readFileSync(join(__dirname, "../frontend/index.html"), "utf8");
 const script = readFileSync(join(__dirname, "../frontend/app.js"), "utf8");
 const tick = () => new Promise(setImmediate);
 
+test("number markers select the same card, hover highlights, show-all clears selection", async () => {
+  const ui = page();
+  await ui.select(image("two.png"));
+  const regions = [
+    { x: 1, y: 1, width: 3, height: 3, pixels: 9 },
+    { x: 12, y: 5, width: 4, height: 3, pixels: 12 },
+  ];
+  ui.requests[0].respond({ ...result("raw"), regions });
+  await tick();
+  const markers = ui.get("region-markers").children,
+    cards = ui.get("regions").children;
+  assert.equal(markers.length, 2);
+  assert.equal(markers[1].textContent, "2");
+  cards[1].emit("mouseenter");
+  assert.equal(ui.get("region-highlight").hidden, false);
+  markers[1].click();
+  assert.deepEqual(ui.viewer.focused, regions[1]);
+  assert.equal(cards[1]["aria-pressed"], "true");
+  assert.equal(markers[1]["aria-pressed"], "true");
+  ui.get("focus-findings").click();
+  assert.equal(cards[1]["aria-pressed"], "false");
+  assert.equal(ui.get("region-highlight").hidden, true);
+});
+test("hold comparison restores mask on release, cancel, focus loss and keyboard", async () => {
+  const ui = page();
+  await ui.select(image("x.png"));
+  ui.requests[0].respond(result("raw"));
+  await tick();
+  const button = ui.get("hold-original"),
+    camera = { ...ui.viewer.camera };
+  for (const event of [
+    "pointerup",
+    "pointercancel",
+    "lostpointercapture",
+    "blur",
+  ]) {
+    button.emit("pointerdown", {
+      button: 0,
+      pointerId: 1,
+      preventDefault() {},
+    });
+    assert.equal(ui.viewer.comparing, true);
+    assert.equal(ui.get("region-markers").hidden, true);
+    button.emit(event);
+    assert.equal(ui.viewer.comparing, false);
+  }
+  button.emit("keydown", { key: " ", preventDefault() {} });
+  assert.equal(ui.viewer.comparing, true);
+  button.emit("keyup", { key: " ", preventDefault() {} });
+  assert.equal(ui.viewer.comparing, false);
+  button.emit("pointerdown", { button: 0, pointerId: 1, preventDefault() {} });
+  ui.window.emit("blur");
+  assert.equal(ui.viewer.comparing, false);
+  assert.deepEqual(ui.viewer.camera, camera);
+  assert.equal(ui.get("download-mask").href, "data:image/png;base64,raw");
+});
+test("copy summary and accessible clipboard-denied fallback", async () => {
+  const ui = page();
+  await ui.select(image("x.png"));
+  ui.requests[0].respond(result("raw"));
+  await tick();
+  ui.get("copy-result").click();
+  await tick();
+  assert.ok(ui.copied[0].startsWith("Non Slop:"));
+  assert.equal(ui.get("copy-status").textContent, "Скопировано");
+  ui.clipboard.writeText = async () => {
+    throw new Error("denied");
+  };
+  ui.get("copy-result").click();
+  await tick();
+  assert.equal(ui.get("copy-fallback").hidden, false);
+  assert.equal(ui.get("copy-fallback").selected, true);
+  assert.equal(ui.get("copy-fallback").value, ui.copied[0]);
+  ui.get("clear-file").click();
+  assert.equal(ui.get("copy-fallback").hidden, true);
+});
+test("marker positions follow native pan/zoom and avoid a coincident neighbour", () => {
+  const regions = [
+    { x: 100, y: 100, width: 20, height: 20 },
+    { x: 100, y: 100, width: 20, height: 20 },
+  ];
+  const c = {
+    x: 10,
+    y: 20,
+    scale: 2,
+    width: 800,
+    height: 600,
+    iw: 1000,
+    ih: 1000,
+  };
+  const points = N.markerLayout(regions, c);
+  assert.equal(points[0].anchorX, 230);
+  assert.equal(points[0].anchorY, 240);
+  assert.ok(
+    Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y) >= 28,
+  );
+  assert.equal(N.markerLayout(regions, { ...c, x: -1000 })[0].visible, false);
+});
+
 test("all three demo buttons point to bundled JPEGs", () => {
   const examples = [...html.matchAll(/data-example="([^"]+)"/g)].map(
     (match) => match[1],
@@ -315,6 +414,12 @@ function element(tag = "") {
     querySelectorAll() {
       return this.children;
     },
+    focus() {
+      this.focused = true;
+    },
+    select() {
+      this.selected = true;
+    },
   };
 }
 function page(corrupt = false, size = { width: 20, height: 10 }) {
@@ -331,12 +436,27 @@ function page(corrupt = false, size = { width: 20, height: 10 }) {
     configRequests = [],
     revoked = [],
     timers = new Map();
+  const copied = [];
+  const clipboard = {
+    writeText: async (text) => {
+      copied.push(text);
+    },
+  };
   let timerId = 0,
     viewer;
   class MockViewer {
     constructor() {
       viewer = this;
       this.showROI = true;
+      this.camera = {
+        x: 0,
+        y: 0,
+        scale: 1,
+        width: 800,
+        height: 600,
+        iw: size.width,
+        ih: size.height,
+      };
     }
     setImage(i) {
       this.image = i;
@@ -367,6 +487,7 @@ function page(corrupt = false, size = { width: 20, height: 10 }) {
       createElement: () => element(),
     },
     window,
+    navigator: { clipboard },
     AbortController,
     FormData,
     File,
@@ -411,6 +532,9 @@ function page(corrupt = false, size = { width: 20, height: 10 }) {
   });
   return {
     get,
+    window,
+    clipboard,
+    copied,
     requests,
     configRequests,
     revoked,

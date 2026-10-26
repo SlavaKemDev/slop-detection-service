@@ -255,6 +255,16 @@
                     aria-label="Просмотр фотографии. Колесо или плюс и минус — масштаб, перетаскивание или стрелки — перемещение, ноль — вписать."
                   ></canvas>
                   <div
+                    id="region-highlight"
+                    class="region-highlight"
+                    hidden
+                  ></div>
+                  <div
+                    id="region-markers"
+                    class="region-markers"
+                    aria-label="Номера областей"
+                  ></div>
+                  <div
                     id="analyzing-state"
                     class="analyzing-state"
                     role="status"
@@ -267,6 +277,20 @@
                   </div>
                 </div>
                 <div id="display-options" class="display-options" hidden>
+                  <div class="inspection-actions">
+                    <button
+                      id="hold-original"
+                      type="button"
+                      class="button secondary"
+                      aria-pressed="false"
+                    >
+                      Удерживайте: без маски
+                    </button>
+                    <label
+                      ><input id="show-numbers" type="checkbox" checked />
+                      Номера областей</label
+                    >
+                  </div>
                   <div class="mask-settings">
                     <label for="mask-color"
                       >Цвет
@@ -381,6 +405,24 @@
                     </details>
                   </section>
                   <div class="export-actions">
+                    <button
+                      id="copy-result"
+                      class="button secondary wide"
+                      type="button"
+                    >
+                      Скопировать результат
+                    </button>
+                    <span
+                      id="copy-status"
+                      class="small muted"
+                      role="status"
+                    ></span>
+                    <textarea
+                      id="copy-fallback"
+                      readonly
+                      hidden
+                      aria-label="Текст результата"
+                    ></textarea>
                     <button
                       id="download-report"
                       class="button primary wide"

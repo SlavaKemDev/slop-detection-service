@@ -82,4 +82,31 @@ test("real PDF exporter paginates fifty descriptions and remains a valid PDF", a
     assert.ok(!raw.includes("/JavaScript"));
   }
 });
+test("numbered PDF links open four detail pages with links back to overview", async () => {
+  const data = fixture(4);
+  data.regions = Array.from({ length: 4 }, (_, index) => ({
+    x: 100 + index * 150,
+    y: 200,
+    width: 90,
+    height: 80,
+  }));
+  const details = data.regions.map((_, index) => ({
+    index,
+    original: png,
+    overlay: png,
+  }));
+  const blob = await exporter()(
+    data,
+    "four.png",
+    png,
+    png,
+    "test-date",
+    details,
+  );
+  const raw = Buffer.from(await blob.arrayBuffer()).toString("latin1");
+  assert.equal((raw.match(/\/Type \/Page\b/g) || []).length, 5);
+  assert.equal((raw.match(/\/Subtype \/Link\b/g) || []).length, 8);
+  assert.equal((raw.match(/\/Dest \[/g) || []).length, 8);
+  assert.ok(!raw.includes("/JavaScript"));
+});
 module.exports = { exporter, fixture, png };

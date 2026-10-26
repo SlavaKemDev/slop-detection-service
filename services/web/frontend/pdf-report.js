@@ -20,7 +20,7 @@
       });
     return assetsPromise;
   }
-  async function create(data, filename, original, overlay, date) {
+  async function create(data, filename, original, overlay, date, details = []) {
     const [font, robot] = await reportAssets();
     const N = root.NonSlop,
       s = N.summary(data);
@@ -44,6 +44,8 @@
       doc.text(lines, x, y, { lineHeightFactor: 1.3 });
       return y + lines.length * size * 0.46;
     }
+    let overlayRect;
+    const regionPages = new Map();
     function picture(image, title, x, top, width, height) {
       doc.setTextColor(82, 100, 120);
       text(title, x, top, 9, width);
@@ -60,6 +62,14 @@
         undefined,
         "FAST",
       );
+      if (image === overlay && data.area_fraction > 0)
+        overlayRect = {
+          x: x + (width - w) / 2,
+          y: top + 5,
+          width: w,
+          height: h,
+          scale,
+        };
       return top + 5 + h;
     }
 
@@ -136,7 +146,37 @@
     doc.setDrawColor(220, 228, 237);
     doc.line(18, 274, 192, 274);
     text("Non Slop · Поиск ИИ-правок", 18, 281, 8.5);
-    if (explanation?.version === 1 && explanation.regions?.length > 1) {
+    const validDetails = (Array.isArray(details) ? details : [])
+      .slice(0, 12)
+      .filter(
+        (item) =>
+          Number.isInteger(item.index) &&
+          data.regions?.[item.index] &&
+          item.original &&
+          item.overlay,
+      );
+    for (const item of validDetails) {
+      doc.addPage();
+      const page = doc.getNumberOfPages();
+      regionPages.set(item.index, page);
+      doc.setTextColor(30, 41, 59);
+      text("Область " + (item.index + 1), 18, 22, 17);
+      const description = explanation?.regions?.find(
+        (region) => region.index === item.index,
+      );
+      if (description) text(description.text, 18, 34, 10);
+      text("Без маски", 18, 54, 10);
+      text("С маской", 110, 54, 10);
+      doc.addImage(item.original, "PNG", 18, 61, 82, 61.5, undefined, "FAST");
+      doc.addImage(item.overlay, "PNG", 110, 61, 82, 61.5, undefined, "FAST");
+      doc.setTextColor(40, 77, 98);
+      text("К общему изображению", 18, 142, 11);
+      doc.link(18, 136, 80, 10, { pageNumber: 1 });
+    }
+    const remaining = (explanation?.regions || []).filter(
+      (region) => !regionPages.has(region.index),
+    );
+    if (explanation?.version === 1 && remaining.length > 0) {
       let nextY;
       const nextPage = () => {
         doc.addPage();
@@ -155,15 +195,59 @@
         nextY += 4;
       };
       nextPage();
-      for (const region of explanation.regions) flow(region.text);
+      if (validDetails.length)
+        flow(
+          "Увеличенные фрагменты приведены для первых 12 областей. Остальные находки:",
+        );
+      for (const region of remaining) {
+        if (nextY > 245) nextPage();
+        regionPages.set(region.index, doc.getNumberOfPages());
+        flow(region.text);
+      }
       if (explanation.total_count > explanation.listed_count)
         flow(
           `В списке ${explanation.listed_count} крупнейших областей из ${explanation.total_count}.`,
         );
+      text("К общему изображению", 18, 275, 10);
+      doc.link(18, 269, 80, 10, { pageNumber: 1 });
+    }
+    if (overlayRect && data.regions?.length) {
+      doc.setPage(1);
+      const points = N.markerLayout(
+        data.regions,
+        {
+          ...overlayRect,
+          iw: data.width,
+          ih: data.height,
+          width: 210,
+          height: 297,
+        },
+        3.2,
+      );
+      for (const point of points) {
+        if (!point.visible) continue;
+        doc.setDrawColor(255, 255, 255);
+        doc.setLineWidth(0.5);
+        doc.line(point.anchorX, point.anchorY, point.x, point.y);
+        doc.setFillColor(30, 41, 59);
+        doc.circle(point.x, point.y, 3.2, "FD");
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(8);
+        doc.text(String(point.index + 1), point.x, point.y + 1, {
+          align: "center",
+        });
+        if (regionPages.has(point.index))
+          doc.link(point.x - 3.5, point.y - 3.5, 7, 7, {
+            pageNumber: regionPages.get(point.index),
+          });
+      }
+      doc.setTextColor(82, 100, 120);
+      text("Нажмите на номер, чтобы открыть область крупнее.", 18, 266, 8);
     }
     const pageCount = doc.getNumberOfPages();
     for (let page = 1; page <= pageCount; page++) {
       doc.setPage(page);
+      doc.setTextColor(82, 100, 120);
       text(`${page} / ${pageCount}`, 178, 291, 8, 20);
     }
     return doc.output("blob");
