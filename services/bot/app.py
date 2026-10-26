@@ -11,7 +11,7 @@ import httpx
 from aiogram import Bot, Dispatcher, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
-from aiogram.types import BotCommand, InlineQueryResultArticle, InputTextMessageContent, Message
+from aiogram.types import BotCommand, InlineQueryResultArticle, InputRichMessage, InputTextMessageContent, Message
 from aiohttp import ClientError
 
 from services.common.limits import MAX_UPLOAD
@@ -99,20 +99,31 @@ def format_result(result: dict) -> str:
         raise ValueError("Invalid analysis result")
     verdict = "Найдены ИИ-изменения" if result["manipulated"] else "ИИ-изменения не найдены"
     percent = "< 0.1" if 0 < area < 0.001 else f"{area * 100:.1f}"
-    lines = [f"NonSlop: {verdict}.", f"Область возможных изменений: {percent} %."]
+    lines = [f"# {verdict}", f"**Область возможных изменений:** {percent} %"]
     source = result.get("edit_source") or {}
     label = source.get("label")
     if label in SOURCE_NAMES:
-        lines.append(f"Вероятный источник: {SOURCE_NAMES[label]}.")
+        lines.append(f"**Вероятный тип обработки:** {SOURCE_NAMES[label]}.")
     probabilities = source.get("probabilities")
     if probabilities and not source.get("empty_view"):
         values = [probabilities[name] for name in SOURCE_NAMES]
         if (any(type(value) not in {int, float} or not math.isfinite(value) or not 0 <= value <= 1
                 for value in values) or not math.isclose(sum(values), 1, abs_tol=0.00001)):
             raise ValueError("Invalid class probabilities")
-        lines.append("Оценки модели по классам:")
-        lines.extend(f"{SOURCE_NAMES[name]}: {probabilities[name] * 100:.1f} %" for name in SOURCE_NAMES)
-    return "\n".join(lines)
+        rows = ["| Тип обработки | Оценка модели |", "| :--- | ---: |"]
+        for name in sorted(SOURCE_NAMES, key=probabilities.__getitem__, reverse=True):
+            title, score = SOURCE_NAMES[name], f"{probabilities[name] * 100:.1f} %"
+            if name == label:
+                title, score = f"**{title}**", f"**{score}**"
+            rows.append(f"| {title} | {score} |")
+        lines.extend(["## Типы обработки", "\n".join(rows),
+                      "<footer>Проценты в таблице - оценки модели по типам обработки, "
+                      "а не доля измененных пикселей.</footer>"])
+    elif source.get("empty_view"):
+        lines.append("Маска изменений пуста. Оценки типов обработки не рассчитывались.")
+    else:
+        lines.append("Оценки типов обработки недоступны.")
+    return "\n\n".join(lines)
 
 
 async def send_reply(message: Message, bot: Bot, text: str) -> dict:
@@ -139,9 +150,11 @@ async def check(message: Message, bot: Bot, api: httpx.AsyncClient):
     else:
         caller = f"chat:{message.chat.id}"
     target = await send_reply(message, bot, "Проверяю изображение...")
+    text = None
+    report = None
     try:
         data = await download_image(message, bot)
-        text = format_result(await analyze(api, data, caller))
+        report = InputRichMessage(markdown=format_result(await analyze(api, data, caller)))
     except CheckError as error:
         text = str(error)
     except (TimeoutError, httpx.TimeoutException):
@@ -153,7 +166,7 @@ async def check(message: Message, bot: Bot, api: httpx.AsyncClient):
     except (KeyError, TypeError, ValueError, AttributeError):
         text = "Сервис проверки вернул некорректный результат. Попробуйте позже."
     try:
-        await bot.edit_message_text(text=text, **target)
+        await bot.edit_message_text(text=text, rich_message=report, **target)
     except TelegramAPIError as error:
         # Telegram exceptions may include token-bearing download URLs; never log their text.
         log.warning("Cannot update check response: %s", type(error).__name__)

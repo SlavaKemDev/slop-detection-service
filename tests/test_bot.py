@@ -137,9 +137,8 @@ def test_reply_photo_is_analyzed_and_response_edited(dispatch, guest, text, chat
     assert requests[0].headers["X-Telegram-User"] == "user:456"
     edits = methods(session, "editMessageText")
     assert len(edits) == 1
-    assert "Найдены ИИ-изменения" in edits[0].text
-    assert "12.5 %" in edits[0].text
-    assert "Правка с помощью ИИ: 60.0 %" in edits[0].text
+    assert edits[0].text is None
+    assert edits[0].rich_message.markdown == bot_app.format_result(RESULT)
     if guest:
         answers = methods(session, "answerGuestQuery")
         assert len(answers) == 1 and answers[0].guest_query_id == "guest-query"
@@ -150,6 +149,7 @@ def test_reply_photo_is_analyzed_and_response_edited(dispatch, guest, text, chat
     else:
         sent = methods(session, "sendMessage")
         assert len(sent) == 1 and sent[0].chat_id == chat_id
+        assert sent[0].text == "Проверяю изображение..."
         assert sent[0].reply_parameters.message_id == 12
         assert not methods(session, "answerGuestQuery")
         assert edits[0].chat_id == chat_id and edits[0].message_id == 77
@@ -169,7 +169,7 @@ def test_document_is_forwarded_without_trusting_its_extension(dispatch):
     session, requests = dispatch(make_update(source=source))
     assert [method.file_id for method in methods(session, "getFile")] == ["document"]
     assert b"image-bytes" in requests[0].content
-    assert "Найдены ИИ-изменения" in methods(session, "editMessageText")[0].text
+    assert "Найдены ИИ-изменения" in methods(session, "editMessageText")[0].rich_message.markdown
 
 
 @pytest.mark.parametrize("guest,source", [(False, None), (True, {"text": "No image"})])
@@ -177,6 +177,7 @@ def test_missing_or_unsupported_reply_returns_usage(dispatch, guest, source):
     session, requests = dispatch(make_update(guest=guest, source=source))
     assert not requests and not session.downloads
     assert methods(session, "editMessageText")[0].text == bot_app.USAGE
+    assert methods(session, "editMessageText")[0].rich_message is None
     assert len(methods(session, "answerGuestQuery")) == int(guest)
 
 
@@ -191,6 +192,7 @@ def test_upload_limit_checks_metadata_and_actual_stream(dispatch, monkeypatch, s
     session, requests = dispatch(make_update(source=source), session=session)
     assert not requests
     assert "20 МиБ" in methods(session, "editMessageText")[0].text
+    assert methods(session, "editMessageText")[0].rich_message is None
     assert len(session.downloads) == int(stage == "stream")
     assert len(methods(session, "getFile")) == int(stage != "message")
 
@@ -199,6 +201,7 @@ def test_empty_download_is_rejected(dispatch):
     session, requests = dispatch(make_update(), session=TelegramSession(chunks=()))
     assert not requests
     assert "Изображение пустое" in methods(session, "editMessageText")[0].text
+    assert methods(session, "editMessageText")[0].rich_message is None
 
 
 def test_pending_and_running_jobs_are_polled_until_done(dispatch):
@@ -211,7 +214,7 @@ def test_pending_and_running_jobs_are_polled_until_done(dispatch):
 
     session, requests = dispatch(make_update(), respond=respond)
     assert [request.method for request in requests] == ["POST", "GET", "GET", "GET"]
-    assert "Найдены ИИ-изменения" in methods(session, "editMessageText")[0].text
+    assert "Найдены ИИ-изменения" in methods(session, "editMessageText")[0].rich_message.markdown
 
 
 @pytest.mark.parametrize("guest,user_id,sender_chat,caller", [
@@ -258,6 +261,7 @@ def test_backend_failures_replace_progress_with_error(dispatch, mode, expected):
     session, requests = dispatch(make_update(), respond=respond)
     edits = methods(session, "editMessageText")
     assert len(edits) == 1 and expected in edits[0].text
+    assert edits[0].rich_message is None
     assert "private" not in edits[0].text
     if mode == "bad_job_id":
         assert len(requests) == 1
@@ -274,6 +278,7 @@ def test_total_timeout_bounds_a_job_that_never_finishes(dispatch, monkeypatch):
 
     session, _ = dispatch(make_update(guest=True), respond=respond)
     assert "слишком много времени" in methods(session, "editMessageText")[0].text
+    assert methods(session, "editMessageText")[0].rich_message is None
     assert len(methods(session, "answerGuestQuery")) == 1
 
 
@@ -283,6 +288,7 @@ def test_telegram_download_errors_are_safe(dispatch, session, caplog):
     session, requests = dispatch(make_update(), session=session)
     assert not requests
     assert "Не удалось скачать изображение" in methods(session, "editMessageText")[0].text
+    assert methods(session, "editMessageText")[0].rich_message is None
     assert "private file URL" not in caplog.text
 
 
@@ -290,6 +296,41 @@ def test_failed_result_edit_does_not_log_exception_text(dispatch, caplog):
     dispatch(make_update(guest=True), session=TelegramSession(edit_error=True))
     assert "TelegramBadRequest" in caplog.text
     assert "private download URL" not in caplog.text
+
+
+def test_result_formatting_uses_rich_table_with_sorted_and_highlighted_scores():
+    text = bot_app.format_result(RESULT)
+
+    assert text.startswith("# Найдены ИИ-изменения")
+    assert "NonSlop" not in text
+    assert "**Область возможных изменений:** 12.5 %" in text
+    assert "**Вероятный тип обработки:** Правка с помощью ИИ." in text
+    assert "## Типы обработки" in text
+    table = [line for line in text.splitlines() if line.startswith("|")]
+    assert table[0] == "| Тип обработки | Оценка модели |"
+    assert table[2:] == [
+        "| **Правка с помощью ИИ** | **60.0 %** |",
+        "| Генерация ИИ | 20.0 % |",
+        "| Photoshop или аналогичный редактор | 10.0 % |",
+        "| Без ИИ-изменений | 10.0 % |",
+    ]
+    assert ("<footer>Проценты в таблице - оценки модели по типам обработки, "
+            "а не доля измененных пикселей.</footer>") in text
+
+
+@pytest.mark.parametrize("source,expected", [
+    ({"empty_view": True, "probabilities": RESULT["edit_source"]["probabilities"]},
+     "Маска изменений пуста. Оценки типов обработки не рассчитывались."),
+    (None, "Оценки типов обработки недоступны."),
+    ({"label": "flux1filldev"}, "Оценки типов обработки недоступны."),
+    ({"probabilities": {}}, "Оценки типов обработки недоступны."),
+])
+def test_result_without_source_scores_explains_why_there_is_no_table(source, expected):
+    text = bot_app.format_result({**RESULT, "edit_source": source})
+
+    assert expected in text
+    assert "| Тип обработки |" not in text
+    assert "60.0 %" not in text
 
 
 @pytest.mark.parametrize("area,expected", [(0, "0.0 %"), (0.0001, "< 0.1 %"), (1, "100.0 %")])
