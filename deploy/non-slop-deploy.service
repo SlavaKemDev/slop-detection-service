@@ -1,0 +1,14 @@
+[Unit]
+Description=Deploy Non Slop from origin/main
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/non-slop
+ExecStart=/bin/bash /home/ubuntu/non-slop/deploy/deploy.sh
+UMask=0077
+TimeoutStartSec=20min
