@@ -303,7 +303,7 @@ async def lifespan(app):
             partial(Detector, Path(os.environ.get("MODEL_PATH", models / "A.pth")),
                     os.environ.get("DEVICE", "auto"),
                     classifier_checkpoint=Path(os.environ.get(
-                        "EDIT_SOURCE_MODEL_PATH", models / "edit_source/best.pth")))))
+                        "EDIT_SOURCE_MODEL_PATH", models / "edit_source/best.joblib")))))
         yield
     finally:
         app.state.accepting = False
@@ -323,7 +323,7 @@ async def lifespan(app):
                 app.state.executor.shutdown(wait=True)
 
 
-app = FastAPI(title="NonSlop - Inference", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Non Slop - Inference", version="0.1.0", lifespan=lifespan)
 app.add_middleware(UploadLimit)
 
 

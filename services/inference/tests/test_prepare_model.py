@@ -64,11 +64,13 @@ def test_prepare_classifier_verified_before_any_install(release):
     source, a, b, root = release
     directory = root / "models/edit_source"
     directory.mkdir()
-    classifier = root.parent / "best.pth"
+    classifier = root.parent / "best.joblib"
     classifier.write_bytes(b"classifier")
     manifest = json.loads((root / "models/manifest.json").read_text())
-    metadata = dict(segmenter_release=manifest["selected_run"], checkpoint=dict(
-        name="best.pth", bytes=classifier.stat().st_size,
+    metadata = dict(segmenter_release=manifest["selected_run"],
+                    segmenter_manifest_sha256=hashlib.sha256((root / "models/manifest.json").read_bytes()).hexdigest(),
+                    checkpoint=dict(
+        name="best.joblib", bytes=classifier.stat().st_size,
         sha256=hashlib.sha256(classifier.read_bytes()).hexdigest()))
     (directory / "manifest.json").write_text(json.dumps(metadata))
     classifier.write_bytes(b"tampered")
@@ -79,4 +81,4 @@ def test_prepare_classifier_verified_before_any_install(release):
     classifier.write_bytes(b"classifier")
     prepare(source, a, b, root, classifier=classifier)
     prepare(source, a, b, root, classifier=classifier)
-    assert (directory / "best.pth").read_bytes() == b"classifier"
+    assert (directory / "best.joblib").read_bytes() == b"classifier"

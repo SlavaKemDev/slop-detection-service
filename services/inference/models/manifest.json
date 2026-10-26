@@ -1,11 +1,22 @@
 {
-  "selected_run": "roi_soup_big_nogate",
+  "selected_run": "roi_soup_r480x_fill_nogate",
   "source_host": "hse-hpc",
   "source_directory": "/scratch/ws/aaturevich-aic/work_omp/code",
   "source_zip": {
-    "name": "roi_soup_sel_source.zip",
-    "bytes": 22141,
-    "sha256": "18ebc3ec53504577bd68aa3ecc289189c44e04ba8a8ba176924e8253c5311be2"
+    "name": "roi_soup_r480x_fill_source.zip",
+    "bytes": 99838,
+    "sha256": "b70d28399672235456dfb3c357035e29da6cebf49f116fd922be4407d5800a6a"
+  },
+  "source_notebook": {
+    "aic_release": {
+      "hf_repo": "MHDCSM/digital-detective-aic2026-stage2-roi",
+      "hf_revision": "7c7768850b6a46bd94eadb7905f922ae3a662689",
+      "id": "soup_r480x_fill_nogate",
+      "public": 0.8082
+    },
+    "bytes": 997805,
+    "path": "/scratch/ws/aaturevich-aic/work_omp/bundle_upload/solution.ipynb",
+    "sha256": "2cfa6bb8d8761e77524c32afe3f827714062bbfd9555b6f55fd2caab0fc5cade"
   },
   "files": [
     {
@@ -14,9 +25,29 @@
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     {
+      "path": "aic/bootstrap.py",
+      "bytes": 18471,
+      "sha256": "6a85d124aad14caea1b13ea17482a375abeffd4ff3c6dabc0365440e08fe41e6"
+    },
+    {
       "path": "aic/data.py",
-      "bytes": 31256,
-      "sha256": "10206b8e8c80466efadebe3a66bcac2d29ff8e0620d943fb5300cbb1ea2560c5"
+      "bytes": 31899,
+      "sha256": "c908197222594e5083331eb18b31bb2f42d283fddda483791cddf984f0084a0f"
+    },
+    {
+      "path": "aic/engine.py",
+      "bytes": 18372,
+      "sha256": "4bb550187c115b6e3e7ae7f3c9367d718bdae3bfccfb2fe4b3846e7b2aa59556"
+    },
+    {
+      "path": "aic/index.py",
+      "bytes": 17085,
+      "sha256": "c824136a50bfc89dd180543e9ae12a3364e0415e9475aef5c7056ddcf86d6141"
+    },
+    {
+      "path": "aic/losses.py",
+      "bytes": 8337,
+      "sha256": "85d229760dbdd01336dacc5f1056bbd5ed3f1134575349958f8adf0f1e8f6732"
     },
     {
       "path": "aic/model.py",
@@ -24,9 +55,24 @@
       "sha256": "594e2682302c21d71a168f05bf2228c65a1fbb046b9081d30d1079828022087b"
     },
     {
+      "path": "aic/moe.py",
+      "bytes": 10673,
+      "sha256": "4bc55fcc8b514f68fe54b2ce4c92b49c70e4ecaa230e4fc6c2fbb3e05ad154ba"
+    },
+    {
+      "path": "aic/paths.py",
+      "bytes": 1889,
+      "sha256": "d10953a68ca69549596d31ca10a6c326675b01852c253a6fccace914d2a331bb"
+    },
+    {
       "path": "aic/predict_roi.py",
-      "bytes": 4586,
-      "sha256": "613419f8725824f8b5615e27df8ab76ec5c628b78cc898e901d3a65c6508bd96"
+      "bytes": 5743,
+      "sha256": "ce3f158566aee617e7e1cd2b3842345a86fb9016be850cded78b9609c9753462"
+    },
+    {
+      "path": "aic/prepare.py",
+      "bytes": 5737,
+      "sha256": "428c65a8aab725d2b95b59165df34a6d4521ad74884290b4915f1a05ffcf4251"
     },
     {
       "path": "aic/roi.py",
@@ -39,88 +85,171 @@
       "sha256": "e5620f862e5d0135cd9fa37b3e02f75573de7986a6f9ad21a775a6f6b8e4bb11"
     },
     {
+      "path": "aic/tracking.py",
+      "bytes": 3745,
+      "sha256": "9e2396d8a6b1f7c561cc8f3a149201e44b12abad3b0b700e6e0023670e62a73c"
+    },
+    {
+      "path": "aic/train.py",
+      "bytes": 48149,
+      "sha256": "ebf2eab7d13574aeae973e9aadd50e81db577254fe641e183cdfa3bc1c15959f"
+    },
+    {
+      "path": "aic/wavelet.py",
+      "bytes": 13870,
+      "sha256": "bce905c5b3c5a2236503138baec085e03deb2fbf5abf2cbdba25be2225517aa7"
+    },
+    {
       "path": "policy.json",
-      "bytes": 4922,
-      "sha256": "2423937d39d60ea82b73e1fb8dbbd2994f42b1fec870e7d3bd5aea5643e78e3d"
+      "bytes": 4934,
+      "sha256": "7b35cead38642b154cf318b3734ca2f81f6840e10be9b58297335d5ec6df5e95"
     },
     {
       "path": "runtime_versions.json",
-      "bytes": 174,
-      "sha256": "0e457f70091c9d4a4f861b15bc2be664668a3d32bda9b189a9ae8337b00284e6"
+      "bytes": 403,
+      "sha256": "1363e887555d0be1dd59d0f41c7e9bb8d132cab716a401a51dab9f3d62871c10"
+    },
+    {
+      "path": "scripts/build_hn_index.py",
+      "bytes": 2413,
+      "sha256": "9cf03246db35ea95d282a990efd7a826985493f5d31068d9c1fc2a1f123dd501"
+    },
+    {
+      "path": "scripts/build_stage2_index.py",
+      "bytes": 4892,
+      "sha256": "29babf63b5ef9bef96dc1623efb957b41a5b7b08816468c2b3f08a5e13d7719d"
+    },
+    {
+      "path": "scripts/crop_miss.py",
+      "bytes": 1289,
+      "sha256": "5ef1de92e3250a09e1a6a05e90b36ec19ac27fba0f475c1720ab925e9fd7cb2c"
+    },
+    {
+      "path": "scripts/dump_roi.py",
+      "bytes": 2571,
+      "sha256": "daa119364e1dea245cd91255c818e86bb518f4f03155afa02a1cebc9af4b3de4"
+    },
+    {
+      "path": "scripts/eval_roi.py",
+      "bytes": 9588,
+      "sha256": "29bc97f99a1452aa82ed654a1816eba10053a7c332a1f97ef8b0de268d7af599"
+    },
+    {
+      "path": "scripts/fallback_policy.py",
+      "bytes": 3217,
+      "sha256": "5cd3b9366e518556a0bdc34a364908a85b73e367e9c453896a56bb28a204a206"
+    },
+    {
+      "path": "scripts/fetch_nano_src.py",
+      "bytes": 4801,
+      "sha256": "21cbbf1611579b66ca790d4c8a5af61e986355b4f5af49c933b5a9754fb63c75"
+    },
+    {
+      "path": "scripts/fpr_heldout.py",
+      "bytes": 2155,
+      "sha256": "e96c77cede341653b62f9d406841567c7c3ee99e0ae356d25e8e264cdd7e61bd"
+    },
+    {
+      "path": "scripts/mine_negatives.py",
+      "bytes": 4450,
+      "sha256": "8508ffcd4d46613c7b7246c04836ea3029eea53a4df1f8cb3e4563055f9c770a"
+    },
+    {
+      "path": "scripts/reproduce_r480x.py",
+      "bytes": 12308,
+      "sha256": "5b1d152e9e9a03b2caa035e11943b13424bd41354a39e2c5378ea05c7525f7a5"
+    },
+    {
+      "path": "scripts/roi_eda.py",
+      "bytes": 9092,
+      "sha256": "50eefc1f6dea0cbd91b06d732db8fe02da9670a59fa7c40e216db77ce2bc9e47"
+    },
+    {
+      "path": "scripts/slurm/pair_job.sh",
+      "bytes": 2304,
+      "sha256": "bc290176764349b67e57ae9c36749b3777dd5b782caa3ec18a02b63424be253d"
+    },
+    {
+      "path": "scripts/slurm/predict_roi.sbatch",
+      "bytes": 1820,
+      "sha256": "9e3e4d4d64286f8e5bcbbc6bd0137a748cc1d85ad9870529c69ac5c38a3dbfd9"
+    },
+    {
+      "path": "scripts/slurm/stage2_transfer.sbatch",
+      "bytes": 2777,
+      "sha256": "eb12162d545db6abfae3be4c24f3fa4d3e5c4eaf01aece037795ce97667bd355"
+    },
+    {
+      "path": "scripts/soup.py",
+      "bytes": 1965,
+      "sha256": "14d2bed410d8cf13889802ca9c9e29deb1b15d51bc5f71d3df6a0eed7befa04b"
+    },
+    {
+      "path": "scripts/strip_ckpt.py",
+      "bytes": 670,
+      "sha256": "32403ffe7ab49362cfbe6cfac2104c73198ec1de95b14dfe4353c102be905c5d"
     }
   ],
   "checkpoints": {
     "A": {
       "name": "A.pth",
-      "bytes": 126480814,
-      "sha256": "19b10a19b5da9f8b402c8fb078f3ab6c70f09677667b90d9d429b10c3d4b43dd",
+      "bytes": 126521178,
+      "sha256": "268cc38736901bd32e55d35f15b2ea32405d2c2093261ae9930d315d2fd03bc3",
       "weight_source": "ema",
-      "server_path": "/scratch/ws/aaturevich-aic/work_omp/stage_h1/base_A.pth"
+      "server_path": "/scratch/ws/aaturevich-aic/runs_omp/soup_r480x/A.pth"
     },
     "B": {
       "name": "B.pth",
-      "bytes": 126346414,
-      "sha256": "cfbbb9ee6eefb6307f4c411843f466339e3555ec64637b539590c58cb1f1505e",
+      "bytes": 126252378,
+      "sha256": "8337c1516a2b8fe0127580baffd049a953251a02d4fbc883506298dec28450c3",
       "weight_source": "ema",
-      "server_path": "/scratch/ws/aaturevich-aic/work_omp/stage_h1/base_B.pth"
+      "server_path": "/scratch/ws/aaturevich-aic/runs_omp/soup_r480x/B.pth"
     }
   },
   "policy": {
     "select": "mass",
     "fuse": "replace",
     "mask_t": 0.6,
-    "mask_t_out": 0.55,
-    "cls_t": 0.0
+    "mask_t_out": 0.75,
+    "cls_t": 0.0,
+    "fill_k": 0.0099
   },
   "sizes": [
-    448,
-    384
+    480,
+    352
   ],
-  "input": "RGB uint8, [0,1] tensor; normalization inside model",
-  "interpolation": "INTER_CUBIC for A RGB, INTER_LINEAR for probability maps; native unscaled B crop",
-  "validation_aic": 0.9206,
-  "strict_gflops": 95.1305,
+  "input": "RGB uint8 -> float [0,1], internal encoder normalization; native unscaled B crop",
+  "interpolation": "INTER_CUBIC for A RGB; INTER_LINEAR for probability maps",
+  "validation_aic": 0.9308,
+  "strict_gflops": 97.6422,
   "h100_latency_measured": false,
   "cuda_precision": "float16",
   "cuda_graphs": true,
-  "soup_members": [
-    "nano",
-    "syn",
-    "rsz",
-    "div",
-    "seed2",
-    "fit",
-    "s2f50",
-    "small",
-    "nanorsz",
-    "nano2",
-    "rsz2",
-    "nanorsz2",
-    "div3",
-    "nano3",
-    "fit_nano2",
-    "lr1e4",
-    "nanorsz_lr1e4",
-    "nano_lr1e4",
-    "rsz_lr1e4",
-    "div_lr1e4s",
-    "div_lr2e4"
-  ],
+  "cuda_feature_capture": "same FP16 CUDAgraph pass; FP32 mask-weighted mean of encoder512/raw forensic16/fused decoder8",
   "saved_submission": {
-    "name": "roi_soup_big_nogate.zip",
-    "server_path": "/scratch/ws/aaturevich-aic/submissions_omp/roi_soup_big_nogate.zip",
-    "bytes": 1717475,
-    "sha256": "10f92b779b9b69cba7861e75cbe02b05ab51526112a747478a1309457db6b63c"
+    "name": "roi_soup_r480x_fill_nogate.zip",
+    "server_path": "/scratch/ws/aaturevich-aic/submissions_omp/roi_soup_r480x_fill_nogate.zip",
+    "bytes": 3373115,
+    "sha256": "9395c58834bcb4d6a363ef800940ae2188f659bcda9f809d14aecc6edd7e4985"
   },
   "original_runtime": {
+    "executable": "/scratch/ws/aaturevich-aic/venv_s2/bin/python",
+    "python": "3.10.15",
     "torch": "2.5.1+cu121",
+    "torchvision": "0.20.1+cu121",
     "timm": "1.0.24",
     "segmentation_models_pytorch": "0.5.0",
-    "Pillow": "12.0.0",
     "numpy": "2.2.6",
-    "opencv_python_headless": "4.10.0.84"
+    "pandas": "2.3.3",
+    "pillow": "12.0.0",
+    "opencv_python_headless": "4.10.0.84",
+    "scope": "current installed package metadata; original job used the same venv path"
   },
-  "leaderboard_score": 0.7926769821286375,
-  "checkpoint_provenance": "Saved reconstruction of the 21-member soup_big, verified from stage_h1.sh, final.sh and member paths embedded in both checkpoints. Original runs_omp/soup_big directory was removed.",
-  "source_note": "Runtime aic/model.py and aic/roi.py are byte-identical to the saved soup_sel source archive; use this manifest ROI policy for soup_big."
+  "leaderboard_score": 0.8082,
+  "tiny_image_policy": "For <=100 pixels, skip empty-mask fill because at least one pixel would meet or exceed 1%; original archive predictor asserts for this unsupported size.",
+  "postprocessing": {
+    "minimum_area_fraction": 0.01,
+    "below_minimum": "empty"
+  },
+  "postprocessing_note": "User override: clear final masks covering less than 1% of the frame; keep exactly 1%. Applied before pooling and source classification. Original fill_k=0.0099 is always removed by this rule, so its computation is omitted."
 }

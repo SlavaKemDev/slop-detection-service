@@ -4,11 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#f3f6fa" />
-    <title>NonSlop — проверка фотографии</title>
-    <link
-      rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%231e293b'/%3E%3Cpath d='M13 9H9v9m18 13h4v-9M23 9h8v5M9 26v5h8' fill='none' stroke='%23f3f6fa' stroke-width='3'/%3E%3C/svg%3E"
-    />
+    <title>Non Slop — проверка фотографии</title>
+    <link rel="icon" type="image/png" sizes="256x256" href="/robot-icon.png" />
     <link rel="stylesheet" href="/style.css?v=explanation1" />
     <script src="/viewer.js?v=explanation1" defer></script>
     <script src="/vendor/jspdf.umd.min.js?v=4.2.1" defer></script>
@@ -18,10 +15,121 @@
   <body>
     <div class="app">
       <header class="header">
-        <a class="brand" href="/" aria-label="NonSlop — главная"
-          ><span class="brand-icon" aria-hidden="true">⌗</span>NonSlop</a
-        ><span class="header-subtitle">Проверка фотосвидетельств</span>
+        <a class="brand" href="/" aria-label="Non Slop — главная"
+          ><img
+            class="brand-icon"
+            src="/robot-icon.png"
+            alt=""
+            width="48"
+            height="48"
+          />Non Slop</a
+        >
+        <span class="header-subtitle">Поиск ИИ-правок</span>
+        <nav class="header-actions" aria-label="О проекте и бот">
+          <button id="about-project" type="button" aria-haspopup="dialog">
+            О проекте
+          </button>
+          <a id="telegram-bot" target="_blank" rel="noopener noreferrer" hidden
+            >Telegram-бот</a
+          >
+        </nav>
       </header>
+      <dialog
+        id="about-dialog"
+        class="about-dialog"
+        aria-labelledby="about-title"
+      >
+        <div class="about-heading">
+          <h2 id="about-title">Авторы Non Slop</h2>
+          <button
+            id="close-about"
+            class="icon-button about-close"
+            type="button"
+            aria-label="Закрыть"
+            title="Закрыть"
+          >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="m6 6 12 12M18 6 6 18"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+        </div>
+        <ul class="project-authors" role="list">
+          <li>
+            <strong>Артём Туревич</strong>
+            <div class="author-links">
+              <a
+                href="https://github.com/tiom4eg"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Артём Туревич на GitHub"
+                title="GitHub"
+                ><img src="/icons/github.svg" width="22" height="22" alt=""
+              /></a>
+              <a
+                href="https://t.me/tiom4eg"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Артём Туревич в Telegram"
+                title="Telegram"
+                ><img src="/icons/telegram.svg" width="22" height="22" alt=""
+              /></a>
+            </div>
+          </li>
+          <li>
+            <strong>Вячеслав Чертан</strong>
+            <div class="author-links">
+              <a
+                href="https://github.com/SlavaKemDev"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Вячеслав Чертан на GitHub"
+                title="GitHub"
+                ><img src="/icons/github.svg" width="22" height="22" alt=""
+              /></a>
+              <a
+                href="https://t.me/chertanva"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Вячеслав Чертан в Telegram"
+                title="Telegram"
+                ><img src="/icons/telegram.svg" width="22" height="22" alt=""
+              /></a>
+            </div>
+          </li>
+          <li>
+            <strong>Тимур Пономарёв</strong>
+            <div class="author-links">
+              <a
+                href="https://github.com/Tmi-creator"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Тимур Пономарёв на GitHub"
+                title="GitHub"
+                ><img src="/icons/github.svg" width="22" height="22" alt=""
+              /></a>
+              <a
+                href="https://t.me/zoythrus"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Тимур Пономарёв в Telegram"
+                title="Telegram"
+                ><img src="/icons/telegram.svg" width="22" height="22" alt=""
+              /></a>
+            </div>
+          </li>
+        </ul>
+      </dialog>
       <main>
         <input
           id="file-input"
@@ -236,10 +344,6 @@
                   >
                     <h3>Что обнаружено</h3>
                     <p id="explanation-summary"></p>
-                    <details>
-                      <summary>Как читать пояснение</summary>
-                      <p id="explanation-caveat" class="small muted"></p>
-                    </details>
                   </section>
                   <div class="metrics">
                     <div>
@@ -334,7 +438,7 @@
             </button>
           </div>
         </section>
-        <footer>NonSlop · Инструмент проверки локальных изменений</footer>
+        <footer>Non Slop · Инструмент проверки локальных изменений</footer>
       </main>
     </div>
   </body>

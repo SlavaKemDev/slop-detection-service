@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import re
+from contextlib import asynccontextmanager
 
 import httpx
 from aiogram import Bot, Dispatcher, F, Router
@@ -16,7 +17,7 @@ from aiogram.types import (
     BotCommand, BufferedInputFile, InlineQueryResultArticle, InputMediaPhoto,
     InputRichMessage, InputRichMessageMedia, InputTextMessageContent, Message,
 )
-from aiohttp import ClientError
+from aiohttp import ClientError, web
 
 from services.common.limits import MAX_UPLOAD
 
@@ -135,8 +136,7 @@ def format_result(result: dict) -> str:
     percent = "< 0.1" if 0 < area < 0.001 else f"{area * 100:.1f}"
     if not manipulated and percent == "1.0":
         percent = "< 1"
-    lines = [f"# {verdict}", f"**Область возможных изменений:** {percent} %",
-             "<footer>Результат - прогноз модели. Площадь маски не означает вероятность генерации.</footer>"]
+    lines = [f"# {verdict}", f"**Область возможных изменений:** {percent} %"]
     source = result.get("edit_source") or {}
     explanation = result.get("explanation")
     if isinstance(explanation, dict) and explanation.get("version") == 1:
@@ -146,7 +146,6 @@ def format_result(result: dict) -> str:
             lines.append("\n".join("- " + item["text"] for item in details[:3]))
         if explanation.get("total_count", 0) > 3:
             lines.append("В сообщении описаны только три крупнейшие области, остальные выделения не перечислены.")
-        lines.append("<footer>" + explanation["caveat"] + "</footer>")
     label = source.get("label")
     probabilities = source.get("probabilities")
     if probabilities and not source.get("empty_view"):
@@ -171,9 +170,7 @@ def format_result(result: dict) -> str:
             if name == label:
                 title, score = f"**{title}**", f"**{score}**"
             rows.append(f"| {title} | {score} |")
-        lines.extend(["<details><summary>Оценки вариантов</summary>", "\n".join(rows),
-                      "<footer>Проценты в таблице - оценки модели по типам обработки, "
-                      "а не доля измененных пикселей.</footer>", "</details>"])
+        lines.extend(["<details><summary>Оценки вариантов</summary>", "\n".join(rows), "</details>"])
     else:
         lines.append("Оценки типов обработки недоступны.")
     return "\n\n".join(lines)
@@ -264,6 +261,22 @@ async def check(message: Message, bot: Bot, api: httpx.AsyncClient):
         log.warning("Cannot update check response: %s", type(error).__name__)
 
 
+@asynccontextmanager
+async def bot_info(username):
+    async def info(request):
+        return web.json_response({"username": username})
+
+    app = web.Application()
+    app.router.add_get("/info", info)
+    runner = web.AppRunner(app, access_log=None)
+    try:
+        await runner.setup()
+        await web.TCPSite(runner, "0.0.0.0", 8002).start()
+        yield
+    finally:
+        await runner.cleanup()
+
+
 async def main():
     token = os.environ.get("BOT_TOKEN", "").strip()
     if not token:
@@ -281,9 +294,10 @@ async def main():
         ])
         dispatcher = Dispatcher()
         dispatcher.include_router(router)
-        await dispatcher.start_polling(
-            bot, api=api, allowed_updates=["message", "guest_message"],
-        )
+        async with bot_info(me.username):
+            await dispatcher.start_polling(
+                bot, api=api, allowed_updates=["message", "guest_message"],
+            )
 
 
 if __name__ == "__main__":

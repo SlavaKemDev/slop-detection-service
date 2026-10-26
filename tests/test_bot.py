@@ -56,7 +56,7 @@ class TelegramSession(BaseSession):
     async def make_request(self, bot, method, timeout=None):
         self.calls.append(method)
         if method.__api_method__ == "getMe":
-            return User(id=123, is_bot=True, first_name="NonSlop", username=self.username)
+            return User(id=123, is_bot=True, first_name="Non Slop", username=self.username)
         if method.__api_method__ == "getFile":
             if self.file_error:
                 raise TelegramBadRequest(method, "File is too big")
@@ -298,7 +298,7 @@ def test_guest_report_does_not_require_a_preview(dispatch):
 @pytest.mark.parametrize("attachment", [None, PHOTO])
 def test_guest_reply_to_previous_report_without_explicit_call_is_ignored(dispatch, attachment):
     previous_report = {
-        "from": {"id": 123, "is_bot": True, "first_name": "NonSlop", "username": "NonSlopBot"},
+        "from": {"id": 123, "is_bot": True, "first_name": "Non Slop", "username": "NonSlopBot"},
         "text": "Вероятно, настоящее изображение",
     }
 
@@ -754,9 +754,9 @@ def test_result_formatting_collapses_table_with_sorted_and_highlighted_scores():
     text = bot_app.format_result(RESULT)
 
     assert text.startswith("# Вероятная ИИ-генерация")
-    assert "NonSlop" not in text
+    assert "Non Slop" not in text
     assert "**Область возможных изменений:** 12.5 %" in text
-    assert "Результат - прогноз модели. Площадь маски не означает вероятность генерации." in text
+    assert "Площадь маски не означает" not in text
     assert "**Вероятный тип обработки:** Правка с помощью ИИ." in text
     visible, details = text.split("<details><summary>Оценки вариантов</summary>\n\n")
     assert "Вероятный тип обработки" in visible and "|" not in visible
@@ -770,8 +770,7 @@ def test_result_formatting_collapses_table_with_sorted_and_highlighted_scores():
         "| Photoshop или аналогичный редактор | 10.0 % |",
         "| Без ИИ-изменений | 10.0 % |",
     ]
-    assert ("<footer>Проценты в таблице - оценки модели по типам обработки, "
-            "а не доля измененных пикселей.</footer>") in details
+    assert "<footer>" not in details
 
 
 def test_non_ai_attribution_reports_uncertain_source_without_hiding_ai_verdict_or_scores():
@@ -836,7 +835,7 @@ def test_area_below_one_percent_does_not_show_stale_attribution_or_scores(area):
 def test_result_formatting_preserves_tiny_areas(area, expected):
     text = bot_app.format_result({"manipulated": area > 0, "area_fraction": area})
     assert text.startswith("# Вероятная ИИ-генерация" if area >= 0.01 else "# Вероятно, настоящее изображение")
-    assert "Результат - прогноз модели. Площадь маски не означает вероятность генерации." in text
+    assert "Площадь маски не означает" not in text
     assert expected in text
 
 

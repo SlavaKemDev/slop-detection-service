@@ -1,20 +1,20 @@
 {
-  "selected_run": "edit_type_roi_fusion_epoch07",
+  "selected_run": "r480x_b352_svm3_seed42",
   "source_host": "hse-hpc",
-  "segmenter_release": "roi_soup_big_nogate",
+  "segmenter_release": "roi_soup_r480x_fill_nogate",
+  "segmenter_manifest_sha256": "4113baff8e72a253f65fcf9fa862fd4c0b3b4c86c072a82e276d87dee3ae5c8d",
   "checkpoint": {
-    "name": "best.pth",
-    "bytes": 6241880,
-    "sha256": "d59c5533a80050c001f10c5c1cbe61ef8d5ef5556c089172e258fa2293efdc12",
-    "weight_source": "model",
-    "server_path": "/scratch/ws/aaturevich-aic/runs_edit_classifier/20261020-roi-fusion-v1/roi-fusion/best.pth"
+    "name": "best.joblib",
+    "bytes": 5051377,
+    "sha256": "48e4a36b8ca4dbb95e221bb2b878d51d37cdcea6e2cb3d279da03a676d84b32f",
+    "weight_source": "sklearn",
+    "server_path": "/scratch/ws/aaturevich-aic/runs_edit_classifier/20261026-r480x-svm3-v1/svm/model.joblib"
   },
-  "architecture": "mobilenetv3_small_100.lamb_in1k+frozen_b_roi536",
+  "architecture": "StandardScaler -> RBF SVC(C=10,gamma=.001,probability=False)",
   "classes": [
     "ps",
     "flux1dev",
-    "flux1filldev",
-    "non-ai"
+    "flux1filldev"
   ],
   "feature_dimension": 536,
   "feature_blocks": [
@@ -22,26 +22,175 @@
     16,
     8
   ],
-  "roi_feature_dimension": 1024,
-  "fusion_feature_dimension": 1560,
-  "detector_sha256": "cfbbb9ee6eefb6307f4c411843f466339e3555ec64637b539590c58cb1f1505e",
-  "selected_epoch": 7,
-  "selection_metric": "clean_validation.end_to_end.macro_f1",
-  "validation_macro_f1": 0.8809529162313042,
-  "validation_accuracy": 0.8834383438343835,
-  "validation_count": 2222,
-  "training_commit": "ef9ba8522784c1699ff822448461d349a2284f15",
-  "input": "Masked ImageNet RGB plus binary occupancy from native B ROI -> trainable MobileNet1024; concatenate with train-zscore536 B features -> Linear1560x4",
-  "context": "B uses original unmasked native RGB and same-pass masked feature pooling; ROI MobileNet sees normalized RGB only within the predicted mask",
-  "empty_view_policy": "non-ai, confidence=null; no classification evidence for empty or missing B ROI",
-  "classifier_strict_gflops": 0.332687552,
-  "classifier_gflops_with_normalization": 0.332688628,
-  "pool_arithmetic_upper_gflops": 0.003400845,
-  "estimated_pipeline_gflops": 95.466568897,
-  "cache_sha256": {
-    "samples.csv": "ef3f6c6310f828535e0b7504e2408c329ca7c170a7d6f743532f9da508b2037c",
-    "embeddings.npy": "74e0f055b8291810c6368a91b0d5decfadeb897839679af1bc8bc11c58987d84",
-    "empty.npy": "643664c732010e1a419584604714ff37f7b9182e67b5ab948351636d943441e8",
-    "cache.json": "09e0a92d72478dd16755462e90942e84779adebda8cc047a0c9b0a2a419c5a79"
-  }
+  "roi_size": 352,
+  "detector_sha256": "8337c1516a2b8fe0127580baffd049a953251a02d4fbc883506298dec28450c3",
+  "training_commit": "34ae2f3ab72941ac062e2631dd8deb4b1aae4d64",
+  "seed": 42,
+  "selection": "fixed prior best SVM recipe; no new tuning on validation",
+  "input": "same-pass B352 encoder512/raw forensic16/fused decoder8 means weighted by final predicted ROI mask; unmasked native RGB enters B",
+  "minimum_area_fraction": 0.01,
+  "empty_view_policy": "full frame mask below1% -> non-ai; positive full mask plus zero B features -> unknown",
+  "probabilities": null,
+  "confidence": null,
+  "counts": {
+    "original_train": 23704,
+    "fitted_ai_nonzero": 13720,
+    "excluded_train_non_ai": 4350,
+    "excluded_train_ai_zero": 5634,
+    "fitted_per_class": {
+      "ps": 4618,
+      "flux1dev": 4637,
+      "flux1filldev": 4465
+    },
+    "validation_all": 2353,
+    "validation_clean": 2222,
+    "validation_B_empty": 974,
+    "clean_B_empty": 929
+  },
+  "conditional_head_validation": {
+    "count": 1285,
+    "confusion_matrix": [
+      [
+        423,
+        3,
+        0
+      ],
+      [
+        1,
+        417,
+        22
+      ],
+      [
+        0,
+        18,
+        401
+      ]
+    ],
+    "accuracy": 0.9657587548638132,
+    "macro_f1": 0.9658914280627925,
+    "balanced_accuracy": 0.9659085306661696,
+    "class_order": [
+      "ps",
+      "flux1dev",
+      "flux1filldev"
+    ],
+    "scope": "true AI with positive full-frame mask and nonzero B features only",
+    "all_true_ai_count": 1814,
+    "detected_true_ai_count": 1286,
+    "coverage_of_all_true_ai": 0.7083792723263506,
+    "coverage_of_detected_true_ai": 0.9992223950233281
+  },
+  "system_validation": {
+    "count": 2222,
+    "confusion_matrix": [
+      [
+        423,
+        3,
+        0,
+        184,
+        0
+      ],
+      [
+        1,
+        417,
+        22,
+        172,
+        0
+      ],
+      [
+        0,
+        18,
+        401,
+        172,
+        1
+      ],
+      [
+        2,
+        6,
+        0,
+        400,
+        0
+      ]
+    ],
+    "accuracy": 0.7385238523852385,
+    "macro_f1": 0.748831305583964,
+    "balanced_accuracy": 0.7581430484245094,
+    "true_order": [
+      "ps",
+      "flux1dev",
+      "flux1filldev",
+      "non-ai"
+    ],
+    "prediction_order": [
+      "ps",
+      "flux1dev",
+      "flux1filldev",
+      "non-ai",
+      "unknown"
+    ],
+    "unknown_as_error": true,
+    "unknown_count": 1,
+    "unknown_ai": 1,
+    "unknown_real": 0
+  },
+  "binary_validation": {
+    "count": 2222,
+    "confusion_matrix": [
+      [
+        400,
+        8
+      ],
+      [
+        528,
+        1286
+      ]
+    ],
+    "accuracy": 0.7587758775877588,
+    "macro_f1": 0.7131721113757041,
+    "balanced_accuracy": 0.8446613485526515,
+    "class_order": [
+      "non-ai",
+      "ai"
+    ],
+    "tp": 1286,
+    "fn": 528,
+    "fp": 8,
+    "tn": 400,
+    "tpr": 0.7089305402425579,
+    "fnr": 0.29106945975744214,
+    "fpr": 0.0196078431372549
+  },
+  "classifier_cost": {
+    "model_family": "SVC",
+    "status": "partial",
+    "scope": "one dense row, predict only; excludes detector and feature extraction",
+    "input_shape": [
+      1,
+      536
+    ],
+    "arithmetic_flops": 3351276,
+    "analytical_gflops": 0.003351276,
+    "comparisons_upper_bound": 5,
+    "special_function_calls": {
+      "exp": 2077
+    },
+    "exclusions": [
+      "input validation, casts, memory access, scheduling and integer bookkeeping",
+      "exp implementation; libsvm kernel optimizations can change arithmetic",
+      "special-function calls have no FLOP equivalent assigned"
+    ],
+    "notes": [
+      "StandardScaler arithmetic: 1072 FLOPs; MAC=2 FLOPs",
+      "RBF estimate: direct squared distances + gamma scaling + pairwise score MACs/biases"
+    ]
+  },
+  "pool_arithmetic_upper_gflops": 0.002857654,
+  "neural_gflops": {
+    "A": 64.817159136,
+    "B": 32.825056992,
+    "total": 97.642216128
+  },
+  "estimated_pipeline_arithmetic_gflops": 97.648425058,
+  "cost_note": "neural supported-operator counter and analytical pooling/SVM; exp calls and comparisons separate; excludes I/O and mask/scalar bookkeeping; no H100 latency measurement",
+  "validation_limit": "old validation was previously used to select detector and historical recipe; conditional head score excludes misses, system score retains them"
 }

@@ -1,6 +1,6 @@
-# NonSlop
+# Non Slop
 
-NonSlop проверяет фотографии на ИИ-изменения, выделяет подозрительные области
+Non Slop проверяет фотографии на ИИ-изменения, выделяет подозрительные области
 и помогает определить вероятный способ обработки. Пользоваться сервисом можно
 через сайт и Telegram-бота [@NonSlopBot](https://t.me/NonSlopBot).
 
@@ -20,8 +20,7 @@ NonSlop проверяет фотографии на ИИ-изменения, в
 ### Объяснение находок
 
 Сервис составляет сводку по фактической маске модели: например,
-«Модель выделила 1 область. Суммарная площадь выделения — 1,68% кадра.
-Выделение расположено в центре кадра».
+«Выделено: 1 область, 1,68% снимка. Область в центре кадра».
 
 Положение определяется по центру рамки области на сетке 3×3, площадь — по числу
 выделенных пикселей, а не площади рамки. Область — связная компонента маски,
@@ -55,10 +54,10 @@ API добавляет версионированный объект `explanatio
 Архив модели и файлы весов передаются отдельно. Разместите их по путям:
 
 ```text
-services/inference/artifacts/roi_soup_sel_source.zip
+services/inference/artifacts/roi_soup_r480x_fill_source.zip
 services/inference/models/A.pth
 services/inference/models/B.pth
-services/inference/models/edit_source/best.pth
+services/inference/models/edit_source/best.joblib
 ```
 
 Один раз выполните подготовку:
@@ -66,9 +65,9 @@ services/inference/models/edit_source/best.pth
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/app" -w /app \
   python:3.11-slim python -m services.inference.prepare_model \
-  services/inference/artifacts/roi_soup_sel_source.zip \
+  services/inference/artifacts/roi_soup_r480x_fill_source.zip \
   services/inference/models/A.pth services/inference/models/B.pth \
-  --classifier services/inference/models/edit_source/best.pth
+  --classifier services/inference/models/edit_source/best.joblib
 ```
 
 ### CPU: Linux и macOS
@@ -134,6 +133,13 @@ docker compose -f compose.yaml -f compose.mps.yaml --profile telegram up --build
 Без профиля `telegram` запускается только сайт. Публичный адрес и дополнительные
 порты для бота не нужны. С одним токеном должен работать один экземпляр бота;
 если раньше использовался webhook, отключите его перед запуском.
+
+В шапке сайта ссылка на Telegram появляется, когда бот успешно запущен.
+Токен проверяется и username получается один раз при старте бота. Сайт читает
+готовый username по внутреннему адресу контейнера; посещения сайта не вызывают
+запросов к Telegram. При отсутствующем или невалидном токене ссылка скрыта.
+После смены токена или username перезапустите бот. При отключении профиля
+остановите ранее запущенный контейнер: `docker compose --profile telegram stop bot`.
 
 ### Как проверить изображение
 

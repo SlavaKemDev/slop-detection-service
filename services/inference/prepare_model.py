@@ -12,8 +12,11 @@ MODEL_FILES = {"aic/__init__.py", "aic/model.py", "aic/roi.py"}
 
 
 def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def prepare(source: Path, checkpoint_a: Path, checkpoint_b: Path, root: Path = ROOT,
@@ -23,9 +26,12 @@ def prepare(source: Path, checkpoint_a: Path, checkpoint_b: Path, root: Path = R
                    (checkpoint_b, manifest["checkpoints"]["B"], root / "models/B.pth")]
     if classifier is not None:
         metadata = json.loads((root / "models/edit_source/manifest.json").read_text())
-        if metadata["segmenter_release"] != manifest["selected_run"]:
+        if (metadata["segmenter_release"] != manifest["selected_run"]
+                or metadata.get("segmenter_manifest_sha256") != sha256(root / "models/manifest.json")):
             raise ValueError("Classifier and segmenter releases differ")
-        checkpoints.append((classifier, metadata["checkpoint"], root / "models/edit_source/best.pth"))
+        if metadata["checkpoint"]["name"] != "best.joblib":
+            raise ValueError("Classifier must be the trusted best.joblib artifact")
+        checkpoints.append((classifier, metadata["checkpoint"], root / "models/edit_source/best.joblib"))
     inputs = [(source, manifest["source_zip"]), *((path, info) for path, info, _ in checkpoints)]
     for path, expected in inputs:
         if path.stat().st_size != expected["bytes"] or sha256(path) != expected["sha256"]:
@@ -63,6 +69,6 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path, help="source.zip выбранного модельного релиза")
     parser.add_argument("checkpoint_a", type=Path, help="A.pth выбранного релиза")
     parser.add_argument("checkpoint_b", type=Path, help="B.pth выбранного релиза")
-    parser.add_argument("--classifier", type=Path, help="best.pth классификатора источника изменения")
+    parser.add_argument("--classifier", type=Path, help="best.joblib классификатора источника изменения")
     args = parser.parse_args()
     prepare(args.source, args.checkpoint_a, args.checkpoint_b, classifier=args.classifier)

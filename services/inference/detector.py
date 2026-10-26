@@ -1,6 +1,5 @@
-"""Frozen soup_big A/B segmentation and masked ROI edit-source classification."""
+"""Frozen R480x A/B segmentation, empty-mask fill and B-feature attribution."""
 
-import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +9,10 @@ import cv2
 import numpy as np
 import torch
 from PIL import Image
+
+from .prepare_model import sha256
+
+MIN_FINAL_AREA_FRACTION = 0.01
 
 
 @dataclass(frozen=True)
@@ -21,7 +24,8 @@ class Prediction:
 
 
 class Detector:
-    def __init__(self, checkpoint: Path, device: str = "auto", classifier_checkpoint: Path | None = None):
+    def __init__(self, checkpoint: Path, device: str = "auto", classifier_checkpoint: Path | None = None,
+                 capture_features: bool = False):
         if device not in {"auto", "cpu", "cuda", "mps"}:
             raise ValueError("DEVICE must be auto, cpu, cuda or mps")
         available = {"cpu": True, "cuda": torch.cuda.is_available(),
@@ -34,9 +38,11 @@ class Detector:
         manifest = json.loads((checkpoint.parent / "manifest.json").read_text(encoding="utf-8"))
         self.model_name = manifest["selected_run"]
         self.policy = manifest["policy"]
-        if (self.model_name != "roi_soup_big_nogate" or self.policy != dict(
-                select="mass", fuse="replace", mask_t=0.60, mask_t_out=0.55, cls_t=0.0)):
+        if (self.model_name != "roi_soup_r480x_fill_nogate" or self.policy != dict(
+                select="mass", fuse="replace", mask_t=0.60, mask_t_out=0.75, cls_t=0.0, fill_k=0.0099)):
             raise ValueError("Unsupported model release or ROI policy")
+        if manifest.get("postprocessing") != dict(minimum_area_fraction=MIN_FINAL_AREA_FRACTION, below_minimum="empty"):
+            raise ValueError("Unsupported final-mask postprocessing")
 
         self.checkpoint_sha256 = {}
         self.edit_source_checkpoint_sha256 = None
@@ -47,7 +53,10 @@ class Detector:
         if classifier_checkpoint is not None:
             classifier_checkpoint = Path(classifier_checkpoint)
             classifier = json.loads((classifier_checkpoint.parent / "manifest.json").read_text(encoding="utf-8"))
-            if classifier["segmenter_release"] != self.model_name:
+            if (classifier["segmenter_release"] != self.model_name
+                    or classifier.get("detector_sha256") != expected_checkpoints["B"]["sha256"]
+                    or classifier.get("roi_size") != 352
+                    or classifier.get("segmenter_manifest_sha256") != sha256(checkpoint.parent / "manifest.json")):
                 raise ValueError("Edit-source checkpoint was trained with a different segmenter")
             self.edit_source_model_name = classifier["selected_run"]
             paths["edit_source"] = classifier_checkpoint
@@ -55,12 +64,11 @@ class Detector:
         # Verify every artifact before any is allowed to reach pickle loading.
         for name, path in paths.items():
             expected = expected_checkpoints[name]
-            filename = "best.pth" if name == "edit_source" else f"{name}.pth"
-            with path.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            filename = "best.joblib" if name == "edit_source" else f"{name}.pth"
+            digest = sha256(path)
             if (expected["name"] != filename or path.name != expected["name"]
                     or path.stat().st_size != expected["bytes"] or digest != expected["sha256"]
-                    or expected.get("weight_source") != ("model" if name == "edit_source" else "ema")):
+                    or expected.get("weight_source") != ("sklearn" if name == "edit_source" else "ema")):
                 raise ValueError(f"Checkpoint {name} does not match the trusted release manifest")
             if name == "edit_source":
                 self.edit_source_checkpoint_sha256 = digest
@@ -71,10 +79,11 @@ class Detector:
         from aic.roi import GraphedSegmenter
 
         models = {}
+        self.feature_segmenter = None
         for name, path in paths.items():
             if name == "edit_source":
                 continue
-            size = 448 if name == "A" else 384
+            size = 480 if name == "A" else 352
             saved_checkpoint = torch.load(path, map_location="cpu", mmap=True, weights_only=True)
             saved = saved_checkpoint["args"]
             architecture = dict(encoder="tu-maxvit_tiny_tf_512.in1k", decoder="unet", size=size,
@@ -96,14 +105,12 @@ class Detector:
                 input_unshuffle=1)
             model.load_state_dict(saved_checkpoint["ema"], strict=True)
             model = model.to(self.device).eval()
-            if name == "B" and classifier_checkpoint is not None:
+            if name == "B" and (capture_features or classifier_checkpoint is not None):
                 from .edit_source import FeatureSegmenter
 
-                model = FeatureSegmenter(model).eval()
-                if self.device == "cuda":
-                    # Match the feature cache: FP32 weights with FP16 autocast, without half().
-                    model = model.to(memory_format=torch.channels_last)
-            elif self.device == "cuda":
+                self.feature_segmenter = FeatureSegmenter(model).eval()
+                model = self.feature_segmenter
+            if self.device == "cuda":
                 model = GraphedSegmenter(model.to(memory_format=torch.channels_last), size)
             models[name] = model
         self.model_a, self.model_b = models["A"], models["B"]
@@ -124,9 +131,15 @@ class Detector:
         rgb = np.asarray(image.convert("RGB"))
         probability, covered = self._roi_probability(rgb)
         selected = mask_from(probability, covered, self.policy["mask_t"], self.policy["mask_t_out"])
+        # Archive fill_k=0.0099 is always discarded by this requested production rule.
+        if float(selected.mean()) < MIN_FINAL_AREA_FRACTION:
+            selected = np.zeros_like(selected)
         roi = self._roi_box(covered)
         edit_source = None
-        if self.edit_source_classifier is not None:
+        if self.edit_source_classifier is not None and not selected.any():
+            edit_source = {"class_id": None, "label": "non-ai", "confidence": None,
+                           "probabilities": None, "empty_view": True}
+        elif self.edit_source_classifier is not None:
             feature_maps = None
             rgb_roi = None
             occupancy = torch.zeros((1, 1, 1, 1), device=self.device)
@@ -134,7 +147,7 @@ class Detector:
                 x, y, width, height = roi
                 occupancy = torch.from_numpy(np.ascontiguousarray(
                     selected[y:y + height, x:x + width][None, None])).to(self.device, dtype=torch.float32)
-                feature_maps = self.model_b.feature_maps
+                feature_maps = self.feature_segmenter.feature_maps
                 rgb_roi = rgb[y:y + height, x:x + width]
             edit_source = self.edit_source_classifier.predict(feature_maps, occupancy, rgb_roi)
         return Prediction(selected.astype(np.uint8) * 255, (perf_counter() - started) * 1000, roi,
@@ -153,14 +166,14 @@ class Detector:
         from aic.roi import _run, roi_predict
 
         height, width = rgb.shape[:2]
-        if min(height, width) < 384:
+        if min(height, width) < 352:
             # No native B crop fits; also avoid the original ROI helper's zero-size 1/8 map.
-            pa, cls_a = _run(self.model_a, cv2.resize(rgb, (448, 448), interpolation=cv2.INTER_CUBIC))
+            pa, cls_a = _run(self.model_a, cv2.resize(rgb, (480, 480), interpolation=cv2.INTER_CUBIC))
             roi = cv2.resize(pa, (width, height), interpolation=cv2.INTER_LINEAR)
             covered, cls_b = np.zeros((height, width), dtype=bool), []
         else:
             pa, roi, cls_a, cls_b, covered = roi_predict(
-                rgb, self.model_a, 448, [(self.model_b, 384)], cv2.INTER_CUBIC,
+                rgb, self.model_a, 480, [(self.model_b, 352)], cv2.INTER_CUBIC,
                 select=self.policy["select"], fuse=self.policy["fuse"])
         if (not np.isfinite(pa).all() or not np.isfinite(roi).all()
                 or not np.isfinite([cls_a, *cls_b]).all()):

@@ -1,0 +1,3 @@
+# Release metadata is pinned by SHA256; Windows checkout must preserve LF bytes.
+services/inference/models/**/manifest.json text eol=lf
+services/inference/models/manifest.json text eol=lf

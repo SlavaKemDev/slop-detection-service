@@ -13,8 +13,7 @@ def explain(mask):
 
 def test_empty_mask_is_not_proof_of_authenticity():
     report = explain(np.zeros((100, 100), dtype=bool))
-    assert "не выделила" in report["summary"]
-    assert "не подтверждение" in report["summary"]
+    assert report["summary"] == "Подозрительных областей не найдено."
     assert report["regions"] == []
 
 
@@ -24,7 +23,7 @@ def test_explanation_does_not_confuse_empty_and_below_verdict_threshold(area):
     report = describe_mask(meta, 100, 100, area)
     assert ("ниже порога" in report["summary"]) is (area < 0.01)
     assert "не выделила" not in report["summary"]
-    assert "добавили" in report["caveat"]  # limitation, not an inferred operation
+    assert "caveat" not in report
 
 
 @pytest.mark.parametrize("x,y,location", [

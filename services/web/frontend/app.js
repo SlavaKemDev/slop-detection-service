@@ -52,7 +52,6 @@ function resetResult() {
   $("regions").replaceChildren();
   $("explanation-panel").hidden = true;
   $("explanation-summary").textContent = "";
-  $("explanation-caveat").textContent = "";
   $("class-probabilities").replaceChildren();
   $("probability-details").open = false;
   $("download-mask").removeAttribute("href");
@@ -233,9 +232,6 @@ function renderResult(data) {
   $("explanation-summary").textContent = hasExplanation
     ? explanation.summary
     : "";
-  $("explanation-caveat").textContent = hasExplanation
-    ? explanation.caveat + " " + explanation.location_method
-    : "";
   regionButtons(data);
   $("area-value").textContent = N.percent(data.area_fraction);
   $("region-count").textContent = Number.isInteger(data.region_count)
@@ -406,25 +402,18 @@ async function downloadReport() {
   const button = $("download-report");
   button.disabled = true;
   try {
-    const settings = {
-      mask_color: viewer.color,
-      opacity: viewer.opacity,
-      style: viewer.style,
-      roi_shown_in_report: false,
-    };
     const pdf = await window.NonSlopPDF.create(
       result,
       reportName,
       viewer.exportImage(false),
       viewer.exportImage(true),
       completedAt.toLocaleString("ru-RU"),
-      settings,
     );
     if (reportGeneration !== generation) return;
     const url = URL.createObjectURL(pdf);
     const link = document.createElement("a");
     link.href = url;
-    link.download = reportName.replace(/\.[^.]+$/, "") + "-nonslop-report.pdf";
+    link.download = reportName.replace(/\.[^.]+$/, "") + "-non-slop-report.pdf";
     document.body.append(link);
     link.click();
     link.remove();
@@ -437,6 +426,38 @@ async function downloadReport() {
     button.disabled = !result || busy;
   }
 }
+let closingAbout = false;
+async function closeAbout() {
+  const dialog = $("about-dialog");
+  if (!dialog.open || closingAbout) return;
+  closingAbout = true;
+  const animations = dialog.getAnimations({ subtree: true });
+  animations.forEach((animation) => animation.reverse());
+  await Promise.allSettled(animations.map((animation) => animation.finished));
+  dialog.close();
+  closingAbout = false;
+}
+$("about-project").addEventListener("click", () =>
+  $("about-dialog").showModal(),
+);
+$("close-about").addEventListener("click", closeAbout);
+$("about-dialog").addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeAbout();
+});
+fetch("/api/config")
+  .then((response) => (response.ok ? response.json() : null))
+  .then((config) => {
+    const url = config?.telegram_url;
+    if (
+      typeof url === "string" &&
+      /^https:\/\/t\.me\/[A-Za-z0-9_]{5,32}$/.test(url)
+    ) {
+      $("telegram-bot").href = url;
+      $("telegram-bot").hidden = false;
+    }
+  })
+  .catch(() => {});
 $("choose-file").addEventListener("click", () => input.click());
 $("clear-file").addEventListener("click", clearFile);
 $("retry").addEventListener("click", analyzeImage);

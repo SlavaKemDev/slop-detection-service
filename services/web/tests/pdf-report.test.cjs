@@ -19,10 +19,17 @@ function exporter() {
       window,
       Uint8Array,
       btoa,
-      fetch: async () => ({
+      fetch: async (url) => ({
         ok: true,
         arrayBuffer: async () =>
-          font.buffer.slice(font.byteOffset, font.byteOffset + font.byteLength),
+          url.endsWith(".ttf")
+            ? font.buffer.slice(
+                font.byteOffset,
+                font.byteOffset + font.byteLength,
+              )
+            : Uint8Array.from(
+                readFileSync(join(__dirname, "../frontend/robot-icon.png")),
+              ).buffer,
       }),
     },
   );
@@ -57,9 +64,9 @@ function fixture(count) {
 test("real PDF exporter paginates fifty descriptions and remains a valid PDF", async () => {
   const create = exporter();
   for (const [count, minPages] of [
-    [0, 3],
-    [1, 3],
-    [121, 4],
+    [0, 1],
+    [1, 1],
+    [121, 3],
   ]) {
     const blob = await create(
       fixture(count),
