@@ -193,3 +193,66 @@ docker compose --profile telegram logs -f bot
 
 Перед сменой режима запуска остановите текущий сервис.
 Обработчик MPS в отдельном терминале останавливается через Ctrl+C.
+
+## Production: nonslop.chertan.me
+
+На сервере репозиторий находится в `/home/ubuntu/non-slop`, ветка `main`.
+Git работает от `ubuntu` через отдельный deploy key `non-slop`.
+Нужны Python 3, `flock`, Docker Compose >= 2.30 и доступ `ubuntu` к
+`sudo -n docker`. Перенесите четыре модельных файла из раздела подготовки
+и создайте `.env` с `BOT_TOKEN`; эти файлы остаются вне Git.
+Перед запуском остановите другие экземпляры бота с тем же токеном.
+
+Первый запуск и последующие обновления выполняет один скрипт:
+
+```bash
+cd /home/ubuntu/non-slop
+bash deploy/deploy.sh
+```
+
+Скрипт проверяет контрольные суммы моделей, собирает CPU-контейнеры и ждет
+готовности сервисов до 240 секунд. Production-конфигурация публикует сайт
+только на `127.0.0.1:8090`, ограничивает потоки вычислений и размер логов.
+Для просмотра состояния используйте тот же Compose-проект:
+
+```bash
+sudo docker compose -p non-slop -f compose.yaml -f compose.production.yaml --profile telegram ps
+```
+
+Для автодеплоя установите systemd units:
+
+```bash
+sudo install -m 644 deploy/non-slop-deploy.service deploy/non-slop-deploy.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now non-slop-deploy.timer
+journalctl -u non-slop-deploy.service -f
+```
+
+Таймер проверяет `origin/main` через 60 секунд после завершения предыдущей
+проверки. Обновление допускается только при чистых отслеживаемых файлах
+и возможности fast-forward. Успешный коммит записывается в
+`/home/ubuntu/.local/state/non-slop/deployed-commit` после готовности сервисов.
+При ошибке скрипт пытается запустить предыдущий успешный коммит, возвращает
+checkout на `main` и повторяет попытку при следующем запуске таймера.
+Первый деплой не имеет предыдущей версии для отката. Ошибка проверки
+новых моделей требует передать соответствующие файлы вручную.
+Перезапуск завершает текущие задания; незавершенные запросы надо отправить заново.
+
+Рабочая конфигурация nginx находится в `/etc/nginx/sites-available/non-slop`
+и подключена ссылкой из `sites-enabled/non-slop`. HTTP перенаправляется на
+HTTPS, кроме `/.well-known/acme-challenge/`: для него используется
+webroot `/var/www/letsencrypt`. HTTPS проксируется на `127.0.0.1:8090`.
+HTTP-шаблон `deploy/nginx.conf` предназначен только для первичной настройки.
+
+Сертификат выпущен через webroot без nginx-плагина:
+
+```bash
+sudo certbot certonly --webroot -w /var/www/letsencrypt --non-interactive --agree-tos --cert-name nonslop.chertan.me -d nonslop.chertan.me
+curl --fail https://nonslop.chertan.me/api/health
+```
+
+Nginx использует `/etc/letsencrypt/live/nonslop.chertan.me/fullchain.pem`
+и `privkey.pem`, TLS 1.2/1.3. Продление выполняет `certbot.timer`;
+hook `/etc/letsencrypt/renewal-hooks/deploy/non-slop-nginx-reload`
+проверяет конфигурацию и перезагружает nginx после обновления этого сертификата.
+При обновлении приложения не заменяйте рабочую nginx-конфигурацию HTTP-шаблоном.
