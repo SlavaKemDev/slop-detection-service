@@ -387,23 +387,55 @@ def test_leading_mention_uses_current_bot_username(dispatch):
     assert not [method for method in old_name.calls if method.__api_method__ != "getMe"]
 
 
+@pytest.mark.parametrize("guest", [False, True])
+@pytest.mark.parametrize("text,attachment,source", [
+    ("@nonslopai проверь", None, PHOTO),
+    ("@NonSlopAI проверь", PHOTO, None),
+    ("/check@NonSlopAI", None, PHOTO),
+])
+def test_current_username_accepts_mentions_and_commands_in_captions_and_replies(
+        dispatch, guest, text, attachment, source):
+    session, requests = dispatch(make_update(guest=guest, text=text, attachment=attachment, source=source),
+                                 session=TelegramSession(username="NonSlopAI"))
+
+    assert [method.file_id for method in methods(session, "getFile")] == ["large"]
+    assert [request.method for request in requests] == ["POST", "GET"]
+    assert len(methods(session, "getMe")) == 1
+
+
+@pytest.mark.parametrize("guest", [False, True])
+@pytest.mark.parametrize("text", ["@NonSlopBot проверь", "/check@NonSlopBot"])
+def test_previous_username_is_ignored_after_rename(dispatch, guest, text):
+    session, requests = dispatch(make_update(guest=guest, text=text),
+                                 session=TelegramSession(username="NonSlopAI"))
+
+    assert not requests and not session.downloads
+    assert not [method for method in session.calls if method.__api_method__ != "getMe"]
+
+
+@pytest.mark.parametrize("username", ["NonSlopBot", "NonSlopAI"])
 @pytest.mark.parametrize("chat_type,attachment", [
     ("private", None), ("private", PHOTO), ("supergroup", None),
 ])
-def test_start_explains_chat_specific_and_mention_usage_without_analyzing(dispatch, chat_type, attachment):
+def test_start_explains_chat_specific_and_mention_usage_without_analyzing(
+        dispatch, chat_type, attachment, username):
     session, requests = dispatch(make_update(text="/start", chat_type=chat_type, attachment=attachment,
-                                            chat_id=456 if chat_type == "private" else -10001))
+                                            chat_id=456 if chat_type == "private" else -10001),
+                                 session=TelegramSession(username=username))
 
     assert not requests and not session.downloads and not methods(session, "editMessageText")
     replies = methods(session, "sendMessage")
     assert len(replies) == 1
     text = replies[0].text
-    assert "@NonSlopBot" in text and "подпис" in text and "ответ" in text and "любом чате" in text
+    assert f"@{username}" in text and "подпис" in text and "ответ" in text and "любом чате" in text
+    assert len(methods(session, "getMe")) == 1
+    if username != "NonSlopBot":
+        assert "@NonSlopBot" not in text
     assert "ИИ" in text
     if chat_type == "private":
         assert "фото" in text.lower() and "без команды" in text and "/check" not in text
     else:
-        assert "/check" in text and "без команды" not in text
+        assert f"/check@{username}" in text and "без команды" not in text
 
 
 def test_document_is_forwarded_without_trusting_its_extension(dispatch):
@@ -459,11 +491,17 @@ def test_oversized_main_attachment_does_not_fall_back_to_reply(dispatch, monkeyp
     assert methods(session, "editMessageText")[0].rich_message is None
 
 
+@pytest.mark.parametrize("username", ["NonSlopBot", "NonSlopAI"])
 @pytest.mark.parametrize("guest,source", [(False, None), (True, {"text": "No image"})])
-def test_missing_or_unsupported_reply_returns_usage(dispatch, guest, source):
-    session, requests = dispatch(make_update(guest=guest, source=source))
+def test_missing_or_unsupported_reply_returns_usage(dispatch, guest, source, username):
+    session, requests = dispatch(make_update(guest=guest, source=source),
+                                 session=TelegramSession(username=username))
     assert not requests and not session.downloads
-    assert methods(session, "editMessageText")[0].text == bot_app.USAGE
+    text = methods(session, "editMessageText")[0].text
+    assert text == bot_app.USAGE.format(username=username)
+    assert f"/check@{username}" in text
+    if username != "NonSlopBot":
+        assert "@NonSlopBot" not in text
     assert methods(session, "editMessageText")[0].rich_message is None
     assert len(methods(session, "answerGuestQuery")) == int(guest)
 
