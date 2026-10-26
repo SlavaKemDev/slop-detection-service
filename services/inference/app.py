@@ -76,11 +76,9 @@ def prediction_result(image, prediction, detector) -> dict:
     mask = prediction.mask
     selected = mask != 0
     area_fraction = float(selected.mean())
-    # Localization and optional attribution answer different questions. The classifier
-    # must never hide the mask, especially when it received no usable B-ROI pixels.
-    manipulated = bool(selected.any())
+    manipulated = area_fraction >= 0.01
     attribution = prediction.edit_source or {}
-    attribution_status = ("unavailable" if not attribution or attribution.get("empty_view")
+    attribution_status = ("unavailable" if not manipulated or not attribution or attribution.get("empty_view")
                           else "disagrees" if manipulated and attribution.get("label") == "non-ai"
                           else "estimated" if attribution.get("label") in {"ps", "flux1dev", "flux1filldev", "non-ai"}
                           else "unavailable")

@@ -401,7 +401,7 @@ test("ROI frame control is disabled when the result has no ROI", async () => {
   assert.equal(ui.get("viewer-legend").hidden, false);
   assert.equal(ui.get("download-mask").href, "data:image/png;base64,raw");
 });
-test("non-ai cannot hide a nonempty mask", () => {
+test("non-ai leaves the AI verdict and only makes the source uncertain", () => {
   const s = N.summary({
     area_fraction: 0.1,
     manipulated: false,
@@ -409,19 +409,22 @@ test("non-ai cannot hide a nonempty mask", () => {
   });
   assert.equal(s.positive, true);
   assert.equal(s.disagreement, true);
-  assert.match(s.note, /ИИ-редактирование не подтверждено/);
-  assert.doesNotMatch(s.note, /сегментатор|классификатор|ROI/i);
+  assert.equal(s.title, "ИИ-генерация");
+  assert.equal(s.attribution, "Нет уверенности в источнике генерации");
+  assert.match(s.note, /источник генерации/);
+  assert.doesNotMatch(s.note, /не подтверждено|сегментатор|классификатор|ROI/i);
 });
 test("empty classifier view is unavailable, not authentic", () => {
   const s = N.summary({
     area_fraction: 0.1,
     edit_source: { label: "non-ai", empty_view: true },
   });
-  assert.equal(s.attribution, "Не удалось определить");
-  assert.match(s.note, /не подтверждает отсутствие правки/);
+  assert.equal(s.title, "ИИ-генерация");
+  assert.equal(s.attribution, "Источник генерации недоступен");
+  assert.match(s.note, /Не удалось получить оценку источника генерации/);
   assert.equal(s.probabilities, null);
 });
-test("empty mask explains that attribution is not applicable", () => {
+test("area below one percent is authentic and has no source attribution", () => {
   for (const source of [
     null,
     { label: "non-ai", empty_view: true },
@@ -430,12 +433,85 @@ test("empty mask explains that attribution is not applicable", () => {
       probabilities: { ps: 1, flux1dev: 0, flux1filldev: 0, "non-ai": 0 },
     },
   ]) {
-    const s = N.summary({ area_fraction: 0, edit_source: source });
-    assert.equal(s.attribution, "Способ изменения не определяется");
-    assert.equal(s.note, "");
-    assert.match(s.description, /не подтверждает подлинность/);
-    assert.equal(s.probabilities, null);
-    assert.equal(s.disagreement, false);
+    for (const area_fraction of [0, 0.009999]) {
+      const s = N.summary({
+        area_fraction,
+        manipulated: true,
+        edit_source: source,
+      });
+      assert.equal(s.title, "Настоящее изображение");
+      assert.equal(s.positive, false);
+      assert.equal(s.attribution, "Источник генерации не определяется");
+      assert.equal(s.note, "");
+      assert.match(s.description, /от 1%/);
+      assert.doesNotMatch(s.description, /не подтверждает/);
+      assert.equal(s.probabilities, null);
+      assert.equal(s.disagreement, false);
+    }
+  }
+});
+test("AI sources use the model prediction from exactly one percent", () => {
+  for (const area_fraction of [0.01, 0.010001])
+    for (const label of ["ps", "flux1dev", "flux1filldev"]) {
+      const probabilities = Object.fromEntries(
+        N.classes.map((c) => [c, c === label ? 0.7 : 0.1]),
+      );
+      const s = N.summary({
+        area_fraction,
+        manipulated: false,
+        edit_source: { label, probabilities },
+      });
+      assert.equal(s.positive, true);
+      assert.equal(s.title, "ИИ-генерация");
+      assert.equal(s.attribution, N.labels[label]);
+      assert.equal(s.probabilities, probabilities);
+    }
+});
+test("missing classifier does not change an AI verdict", () => {
+  const s = N.summary({ area_fraction: 0.01 });
+  assert.equal(s.title, "ИИ-генерация");
+  assert.equal(s.attribution, "Источник генерации недоступен");
+  assert.equal(s.probabilities, null);
+});
+test("rendered verdict uses unrounded one percent threshold and preserves raw mask", async () => {
+  for (const area_fraction of [0.009999, 0.01, 0.010001]) {
+    const ui = page();
+    await ui.select(image("threshold.png"));
+    ui.requests[0].respond({
+      ...result("unchanged-mask"),
+      area_fraction,
+      manipulated: area_fraction < 0.01,
+      edit_source: {
+        label: "non-ai",
+        probabilities: {
+          ps: 0.3,
+          flux1dev: 0.1,
+          flux1filldev: 0.1,
+          "non-ai": 0.5,
+        },
+      },
+    });
+    await tick();
+    const positive = area_fraction >= 0.01;
+    assert.equal(
+      ui.get("result-title").textContent,
+      positive ? "ИИ-генерация" : "Настоящее изображение",
+    );
+    assert.equal(ui.get("verdict-badge").textContent, "Результат проверки");
+    assert.equal(
+      ui.get("edit-source").textContent,
+      positive
+        ? "Нет уверенности в источнике генерации"
+        : "Источник генерации не определяется",
+    );
+    assert.equal(ui.get("probability-details").hidden, !positive);
+    assert.equal(ui.get("area-value").textContent, positive ? "1 %" : "< 1 %");
+    assert.equal(
+      ui.get("download-mask").href,
+      "data:image/png;base64,unchanged-mask",
+    );
+    assert.ok(ui.viewer.mask);
+    assert.equal(ui.get("region-count").textContent, "1");
   }
 });
 test("ordinary findings avoid redundant explanations and keep probability details collapsed", async () => {
@@ -574,7 +650,7 @@ test("wheel and pinch leave browser behavior alone without an image", () => {
   assert.equal(viewer.camera.scale, 1);
   assert.deepEqual(zooms, []);
 });
-test("PDF export embeds images and Cyrillic font with no external requests", async () => {
+test("PDF shares threshold verdict and source attribution, embeds images and local font", async () => {
   const calls = [],
     requests = [];
   class PDF {
@@ -605,22 +681,60 @@ test("PDF export embeds images and Cyrillic font with no external requests", asy
       },
     },
   );
-  const blob = await window.NonSlopPDF.create(
-    {
-      ...result("x"),
-      model: "<script>bad()</script>",
-      checkpoint_sha256: { A: "abc" },
-    },
-    "photo.png",
-    "original-png",
-    "overlay-png",
-    "now",
-    { opacity: 0.4 },
-  );
-  assert.equal(blob.type, "application/pdf");
+  for (const [area_fraction, edit_source, title, attribution] of [
+    [
+      0.009999,
+      { label: "ps" },
+      "Настоящее изображение",
+      "Источник генерации не определяется",
+    ],
+    [0.01, { label: "ps" }, "ИИ-генерация", "Редактирование в Photoshop"],
+    [
+      0.010001,
+      { label: "flux1dev" },
+      "ИИ-генерация",
+      "Генеративное редактирование",
+    ],
+    [
+      0.01,
+      { label: "non-ai" },
+      "ИИ-генерация",
+      "Нет уверенности в источнике генерации",
+    ],
+    [
+      0.01,
+      { label: "non-ai", empty_view: true },
+      "ИИ-генерация",
+      "Источник генерации недоступен",
+    ],
+    [0.01, null, "ИИ-генерация", "Источник генерации недоступен"],
+  ]) {
+    calls.length = 0;
+    const blob = await window.NonSlopPDF.create(
+      {
+        ...result("x"),
+        area_fraction,
+        edit_source,
+        model: "<script>bad()</script>",
+        checkpoint_sha256: { A: "abc" },
+      },
+      "photo.png",
+      "original-png",
+      "overlay-png",
+      "now",
+      { opacity: 0.4 },
+    );
+    assert.equal(blob.type, "application/pdf");
+    assert.equal(calls.filter((c) => c[0] === "addPage").length, 1);
+    assert.equal(calls.filter((c) => c[0] === "addImage").length, 2);
+    assert.ok(calls.some((c) => c[0] === "addFont" && c[1] === "DejaVuSans.ttf"));
+    assert.ok(calls.some((c) => c[0] === "text" && c[1].includes(title)));
+    assert.ok(calls.some((c) => c[0] === "text" && c[1].includes(attribution)));
+    assert.ok(JSON.stringify(calls).includes("от 1%"));
+    if (area_fraction < 0.01)
+      assert.ok(JSON.stringify(calls).includes("Выделено: < 1 %"));
+    assert.ok(JSON.stringify(calls).includes("abc"));
+    assert.ok(!JSON.stringify(calls).includes("не заключение о подлинности"));
+  }
   assert.deepEqual(requests, ["/vendor/DejaVuSans.ttf"]);
-  assert.equal(calls.filter((c) => c[0] === "addPage").length, 1);
-  assert.equal(calls.filter((c) => c[0] === "addImage").length, 2);
-  assert.ok(calls.some((c) => c[0] === "addFont" && c[1] === "DejaVuSans.ttf"));
-  assert.ok(JSON.stringify(calls).includes("abc"));
 });

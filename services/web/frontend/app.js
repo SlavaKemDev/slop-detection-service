@@ -172,9 +172,7 @@ function regionButtons(data) {
 function renderAttribution(data) {
   const s = N.summary(data);
   $("result-title").textContent = s.title;
-  $("verdict-badge").textContent = s.disagreement
-    ? "Неоднозначный результат"
-    : "Результат проверки";
+  $("verdict-badge").textContent = "Результат проверки";
   $("verdict-badge").classList.toggle("clean", !s.positive);
   $("edit-source").textContent = s.attribution;
   $("attribution-note").textContent = s.note;

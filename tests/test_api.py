@@ -107,8 +107,8 @@ def test_worker_returns_binary_native_mask_and_overlay(worker_client):
 
 @pytest.mark.parametrize("positive_pixels,label,manipulated", [
     (0, "ps", False),
-    (1, "ps", True),
-    (99, "ps", True),
+    (1, "ps", False),
+    (99, "ps", False),
     (100, "ps", True),
     (101, "ps", True),
     (999, "ps", True),
@@ -116,25 +116,25 @@ def test_worker_returns_binary_native_mask_and_overlay(worker_client):
     (1001, "ps", True),
     (5000, "ps", True),
     (0, "non-ai", False),
-    (1, "non-ai", True),
-    (99, "non-ai", True),
+    (1, "non-ai", False),
+    (99, "non-ai", False),
     (100, "non-ai", True),
     (101, "non-ai", True),
     (999, "non-ai", True),
     (1000, "non-ai", True),
     (1001, "non-ai", True),
     (5000, "non-ai", True),
-    (99, "flux1dev", True),
+    (99, "flux1dev", False),
     (100, "flux1dev", True),
     (101, "flux1filldev", True),
     (0, None, False),
-    (1, None, True),
-    (99, None, True),
+    (1, None, False),
+    (99, None, False),
     (100, None, True),
-    (99, "unknown", True),
+    (99, "unknown", False),
     (100, "unknown", True),
 ])
-def test_verdict_uses_nonempty_mask_and_source_without_area_thresholds(
+def test_verdict_uses_one_percent_cutoff_independently_of_source(
         positive_pixels, label, manipulated):
     image = Image.new("RGB", (100, 100), "#abcdee")
     mask = np.zeros((100, 100), dtype=np.uint8)
@@ -817,12 +817,28 @@ def test_region_metadata_does_not_drop_small_or_distant_components():
 
 
 @pytest.mark.parametrize("empty_view,status", [(True, "unavailable"), (False, "disagrees")])
-def test_classifier_does_not_suppress_segmentation(empty_view, status):
+def test_classifier_does_not_override_ai_verdict(empty_view, status):
     mask = np.zeros((24, 40), dtype=np.uint8)
-    mask[1, 1] = 255
+    mask[1:3, 1:6] = 255
     prediction = SimpleNamespace(mask=mask, inference_ms=1, roi=None,
                                  edit_source=dict(label="non-ai", empty_view=empty_view))
     body = worker.prediction_result(Image.new("RGB", (40, 24)), prediction, Detector())
     assert body["manipulated"] is True
     assert body["attribution_status"] == status
-    assert body["regions"] == [dict(x=1, y=1, width=1, height=1, pixels=1)]
+    assert body["regions"] == [dict(x=1, y=1, width=5, height=2, pixels=10)]
+
+
+def test_subthreshold_mask_is_genuine_even_with_dominant_ai_source():
+    mask = np.zeros((100, 100), dtype=np.uint8)
+    mask.flat[:99] = 255
+    source = dict(label="flux1dev", probabilities={
+        "ps": 0.01, "flux1dev": 0.97, "flux1filldev": 0.01, "non-ai": 0.01})
+    prediction = SimpleNamespace(mask=mask, inference_ms=1, roi=None, edit_source=source)
+
+    body = worker.prediction_result(Image.new("RGB", (100, 100)), prediction, Detector())
+
+    assert body["manipulated"] is False
+    assert body["area_fraction"] == 0.0099
+    assert body["attribution_status"] == "unavailable"
+    assert body["edit_source"] == source
+    assert body["regions"] == [dict(x=0, y=0, width=99, height=1, pixels=99)]

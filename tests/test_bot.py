@@ -169,7 +169,7 @@ def test_document_is_forwarded_without_trusting_its_extension(dispatch):
     session, requests = dispatch(make_update(source=source))
     assert [method.file_id for method in methods(session, "getFile")] == ["document"]
     assert b"image-bytes" in requests[0].content
-    assert "Найдены изменения" in methods(session, "editMessageText")[0].rich_message.markdown
+    assert "ИИ-генерация" in methods(session, "editMessageText")[0].rich_message.markdown
 
 
 @pytest.mark.parametrize("guest,source", [(False, None), (True, {"text": "No image"})])
@@ -214,7 +214,7 @@ def test_pending_and_running_jobs_are_polled_until_done(dispatch):
 
     session, requests = dispatch(make_update(), respond=respond)
     assert [request.method for request in requests] == ["POST", "GET", "GET", "GET"]
-    assert "Найдены изменения" in methods(session, "editMessageText")[0].rich_message.markdown
+    assert "ИИ-генерация" in methods(session, "editMessageText")[0].rich_message.markdown
 
 
 @pytest.mark.parametrize("guest,user_id,sender_chat,caller", [
@@ -301,7 +301,7 @@ def test_failed_result_edit_does_not_log_exception_text(dispatch, caplog):
 def test_result_formatting_uses_rich_table_with_sorted_and_highlighted_scores():
     text = bot_app.format_result(RESULT)
 
-    assert text.startswith("# Найдены изменения")
+    assert text.startswith("# ИИ-генерация")
     assert "NonSlop" not in text
     assert "**Область возможных изменений:** 12.5 %" in text
     assert "**Вероятный тип обработки:** Правка с помощью ИИ." in text
@@ -318,16 +318,18 @@ def test_result_formatting_uses_rich_table_with_sorted_and_highlighted_scores():
             "а не доля измененных пикселей.</footer>") in text
 
 
-def test_non_ai_attribution_explains_disagreement_without_hiding_changes_or_scores():
+def test_non_ai_attribution_reports_uncertain_source_without_hiding_ai_verdict_or_scores():
     text = bot_app.format_result({**RESULT, "attribution_status": "disagrees", "edit_source": {
         "label": "non-ai", "probabilities": {
             "ps": 0.1, "flux1dev": 0.2, "flux1filldev": 0.1, "non-ai": 0.6}}})
 
-    assert text.startswith("# Найдены изменения")
-    assert "Области изменений найдены, но ИИ-редактирование не подтверждено." in text
-    assert "**Вероятный тип обработки:** Без ИИ-изменений." in text
+    assert text.startswith("# ИИ-генерация")
+    assert "Нет уверенности в источнике генерации." in text
+    assert "Наибольшую оценку модели получил класс без ИИ-изменений." in text
+    assert "Вероятный тип обработки" not in text
     assert "| **Без ИИ-изменений** | **60.0 %** |" in text
-    assert "Найдены ИИ-изменения" not in text
+    assert "**Правка с помощью ИИ**" not in text
+    assert "**Генерация ИИ**" not in text
 
 
 @pytest.mark.parametrize("source", [
@@ -339,7 +341,7 @@ def test_non_ai_attribution_explains_disagreement_without_hiding_changes_or_scor
 def test_changes_with_unavailable_attribution_do_not_claim_the_mask_is_empty(source):
     text = bot_app.format_result({**RESULT, "edit_source": source})
 
-    assert text.startswith("# Найдены изменения")
+    assert text.startswith("# ИИ-генерация")
     assert "Тип обработки определить не удалось. Оценки типов обработки недоступны." in text
     assert "Вероятный тип обработки" not in text
     assert "Маска изменений пуста" not in text
@@ -357,22 +359,64 @@ def test_known_source_without_scores_explains_why_there_is_no_table(probabilitie
     assert "| Тип обработки |" not in text
 
 
-def test_empty_mask_does_not_show_stale_attribution_or_scores():
-    text = bot_app.format_result({**RESULT, "manipulated": False, "area_fraction": 0})
+@pytest.mark.parametrize("area", [0, 0.0001, 0.009, 0.009999])
+def test_area_below_one_percent_does_not_show_stale_attribution_or_scores(area):
+    text = bot_app.format_result({**RESULT, "area_fraction": area})
 
-    assert text.startswith("# Изменения не найдены")
-    assert ("Маска изменений пуста. Способ изменения не определяется; "
-            "оценки типов обработки не рассчитывались.") in text
+    assert text.startswith("# Настоящее изображение")
+    assert "Область возможных изменений меньше 1 %. Изображение считается настоящим." in text
+    assert "1.0 %" not in text
     assert "Вероятный тип обработки" not in text
     assert "Правка с помощью ИИ" not in text
     assert "| Тип обработки |" not in text
 
 
-@pytest.mark.parametrize("area,expected", [(0, "0.0 %"), (0.0001, "< 0.1 %"), (1, "100.0 %")])
+@pytest.mark.parametrize("area,expected", [
+    (0, "0.0 %"), (0.0001, "< 0.1 %"), (0.009, "0.9 %"),
+    (0.009999, "< 1 %"), (0.01, "1.0 %"), (1, "100.0 %"),
+])
 def test_result_formatting_preserves_tiny_areas(area, expected):
     text = bot_app.format_result({"manipulated": area > 0, "area_fraction": area})
-    assert text.startswith("# Найдены изменения" if area > 0 else "# Изменения не найдены")
+    assert text.startswith("# ИИ-генерация" if area >= 0.01 else "# Настоящее изображение")
     assert expected in text
+
+
+@pytest.mark.parametrize("area", [0.01, 0.01000001])
+def test_area_at_or_above_one_percent_selects_model_prediction_even_with_old_verdict(area):
+    text = bot_app.format_result({**RESULT, "manipulated": False, "area_fraction": area})
+
+    assert text.startswith("# ИИ-генерация")
+    assert "**Вероятный тип обработки:** Правка с помощью ИИ." in text
+    assert "| **Правка с помощью ИИ** | **60.0 %** |" in text
+
+
+@pytest.mark.parametrize("label", ["ps", "flux1dev", "flux1filldev"])
+def test_ai_source_uses_the_highest_model_prediction(label):
+    text = bot_app.format_result({**RESULT, "edit_source": {
+        "label": label, "probabilities": {
+            name: 0.7 if name == label else 0.1 for name in bot_app.SOURCE_NAMES}}})
+
+    assert f"**Вероятный тип обработки:** {bot_app.SOURCE_NAMES[label]}." in text
+    assert f"| **{bot_app.SOURCE_NAMES[label]}** | **70.0 %** |" in text
+    assert "Нет уверенности в источнике генерации" not in text
+
+
+@pytest.mark.parametrize("guest", [False, True])
+@pytest.mark.parametrize("area", [0.009999, 0.01, 0.01000001])
+def test_threshold_report_is_delivered_for_ordinary_and_guest_replies(dispatch, guest, area):
+    result = {**RESULT, "area_fraction": area}
+
+    def respond(request):
+        if request.method == "POST":
+            return httpx.Response(202, json={"job_id": JOB_ID})
+        return httpx.Response(200, json={"status": "done", "result": result})
+
+    session, _ = dispatch(make_update(guest=guest), respond=respond)
+    report = methods(session, "editMessageText")[0].rich_message.markdown
+
+    assert report == bot_app.format_result(result)
+    assert report.startswith("# ИИ-генерация" if area >= 0.01 else "# Настоящее изображение")
+    assert ("| Тип обработки |" in report) == (area >= 0.01)
 
 
 @pytest.mark.parametrize("result", [
