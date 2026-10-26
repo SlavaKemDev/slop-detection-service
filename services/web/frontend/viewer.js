@@ -51,6 +51,58 @@
       Math.abs(classes.reduce((s, k) => s + p[k], 0) - 1) < 1e-5
     );
   }
+  function markerLayout(regions, camera, radius = 14) {
+    const placed = [];
+    return regions.map((box, index) => {
+      if (!validBox(box, camera.iw, camera.ih))
+        return { index, visible: false };
+      const anchorX = camera.x + (box.x + box.width / 2) * camera.scale;
+      const anchorY = camera.y + (box.y + box.height / 2) * camera.scale;
+      const visible =
+        validBox(box, camera.iw, camera.ih) &&
+        anchorX >= 0 &&
+        anchorY >= 0 &&
+        anchorX <= camera.width &&
+        anchorY <= camera.height;
+      let x = anchorX,
+        y = anchorY;
+      if (visible) {
+        for (const [dx, dy] of [
+          [0, 0],
+          [0, -2.3],
+          [2.3, 0],
+          [-2.3, 0],
+          [0, 2.3],
+          [2.3, -2.3],
+          [-2.3, 2.3],
+        ]) {
+          x = Math.max(
+            radius,
+            Math.min(camera.width - radius, anchorX + dx * radius),
+          );
+          y = Math.max(
+            radius,
+            Math.min(camera.height - radius, anchorY + dy * radius),
+          );
+          if (placed.every((p) => Math.hypot(p.x - x, p.y - y) >= radius * 2.1))
+            break;
+        }
+        placed.push({ x, y });
+      }
+      return { index, x, y, anchorX, anchorY, visible };
+    });
+  }
+  function resultText(data) {
+    const s = summary(data);
+    return [
+      "Non Slop: " + s.title,
+      data.explanation?.summary ||
+        "Площадь выделения: " + percent(data.area_fraction),
+      s.positive ? "Способ обработки: " + s.attribution : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
   function summary(data) {
     const positive = data.area_fraction >= 0.01;
     const source = data.edit_source;
@@ -154,6 +206,7 @@
       this.mask = null;
       this.roi = null;
       this.drag = null;
+      this.comparing = false;
       canvas.addEventListener(
         "wheel",
         (event) => {
@@ -240,6 +293,7 @@
       this.draw();
     }
     setImage(image) {
+      this.comparing = false;
       this.image = image;
       this.mask = null;
       this.fill = this.edge = this.blackEdge = null;
@@ -261,6 +315,7 @@
       this.draw();
     }
     clear() {
+      this.comparing = false;
       this.image =
         this.mask =
         this.fill =
@@ -397,10 +452,36 @@
         c.y,
         c.iw * c.scale,
         c.ih * c.scale,
-        this.view,
-        this.showROI,
+        this.comparing ? "original" : this.view,
+        !this.comparing && this.showROI,
       );
       this.onZoom(Math.round((c.scale / c.minimum) * 100));
+      this.onViewport?.(c);
+    }
+    regionPreview(box, overlay = true, size = 128) {
+      if (!validBox(box, this.camera.iw, this.camera.ih)) return "";
+      const pad = Math.max(16, 0.2 * Math.max(box.width, box.height));
+      const left = Math.max(0, box.x - pad),
+        top = Math.max(0, box.y - pad);
+      const width = Math.min(this.camera.iw, box.x + box.width + pad) - left;
+      const height = Math.min(this.camera.ih, box.y + box.height + pad) - top;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size * 0.75;
+      const ctx = canvas.getContext("2d"),
+        scale = Math.min(canvas.width / width, canvas.height / height);
+      ctx.fillStyle = "#e9eef3";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      this.paint(
+        ctx,
+        (canvas.width - width * scale) / 2 - left * scale,
+        (canvas.height - height * scale) / 2 - top * scale,
+        this.camera.iw * scale,
+        this.camera.ih * scale,
+        overlay ? "overlay" : "original",
+        false,
+      );
+      return canvas.toDataURL("image/png");
     }
     exportImage(overlay) {
       const canvas = document.createElement("canvas");
@@ -424,6 +505,8 @@
     summary,
     validBox,
     validProbabilities,
+    markerLayout,
+    resultText,
     percent,
     escapeHTML,
     classes,

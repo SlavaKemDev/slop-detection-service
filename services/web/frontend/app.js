@@ -15,6 +15,79 @@ let file = null,
 let pendingRequest = null,
   generation = 0,
   completedAt = null;
+let activeRegion = -1,
+  hoverRegion = -1,
+  markerButtons = [],
+  regionCards = [];
+viewer.onViewport = updateRegionMarkers;
+
+function updateRegionMarkers(camera = viewer.camera) {
+  const visible =
+    !!result &&
+    !viewer.comparing &&
+    viewer.view === "overlay" &&
+    $("show-numbers").checked;
+  $("region-markers").hidden = !visible;
+  $("region-highlight").hidden = true;
+  if (!camera || !result) return;
+  const regions = result.regions || [];
+  const layout = N.markerLayout(regions, camera);
+  markerButtons.forEach((button, index) => {
+    const point = layout[index];
+    button.hidden = !point?.visible;
+    if (point) {
+      button.style.left = point.x + "px";
+      button.style.top = point.y + "px";
+    }
+    button.setAttribute("aria-pressed", String(index === activeRegion));
+    button.classList.toggle("hovered", index === hoverRegion);
+  });
+  regionCards.forEach((card, index) => {
+    card.setAttribute("aria-pressed", String(index === activeRegion));
+    card.classList.toggle("hovered", index === hoverRegion);
+  });
+  const box = regions[hoverRegion >= 0 ? hoverRegion : activeRegion];
+  if (
+    !viewer.comparing &&
+    viewer.view === "overlay" &&
+    box &&
+    N.validBox(box, result.width, result.height)
+  ) {
+    const highlight = $("region-highlight");
+    highlight.hidden = false;
+    Object.assign(highlight.style, {
+      left: camera.x + box.x * camera.scale + "px",
+      top: camera.y + box.y * camera.scale + "px",
+      width: box.width * camera.scale + "px",
+      height: box.height * camera.scale + "px",
+    });
+  }
+}
+function selectRegion(index, fromMarker = false) {
+  const region = result?.regions?.[index];
+  if (!region || !N.validBox(region, result.width, result.height)) return;
+  activeRegion = index;
+  hoverRegion = -1;
+  stopCompare();
+  setView("overlay");
+  viewer.focus(region);
+  updateRegionMarkers();
+  if (fromMarker && regionCards[index])
+    $("regions").scrollTop = regionCards[index].offsetTop;
+}
+function stopCompare() {
+  viewer.comparing = false;
+  $("hold-original").setAttribute("aria-pressed", "false");
+  viewer.draw();
+  updateRegionMarkers();
+}
+function startCompare() {
+  if (!result || busy || viewer.view === "original") return;
+  viewer.comparing = true;
+  $("hold-original").setAttribute("aria-pressed", "true");
+  viewer.draw();
+  updateRegionMarkers();
+}
 
 function loadImage(src) {
   const image = new Image();
@@ -36,6 +109,8 @@ function updateControls() {
     button.disabled = busy || !result;
   });
   $("download-report").disabled = !result || busy;
+  $("hold-original").disabled = !result || busy || viewer.view === "original";
+  $("copy-result").disabled = !result || busy;
   $("analyzing-state").hidden = !busy;
   $("result-placeholder").hidden = !busy;
   $("image-stage").setAttribute("aria-busy", String(busy));
@@ -43,13 +118,24 @@ function updateControls() {
     !$("error-message").textContent || !file || busy || reading;
 }
 function resetResult() {
+  window.NonSlopVisualDescription?.reset();
   result = null;
+  activeRegion = hoverRegion = -1;
+  markerButtons = [];
+  regionCards = [];
+  $("region-markers").replaceChildren();
+  $("region-highlight").hidden = true;
+  $("copy-status").textContent = "";
+  $("copy-fallback").hidden = true;
+  stopCompare();
   completedAt = null;
   $("results").hidden = true;
   $("result-placeholder").hidden = false;
   $("display-options").hidden = true;
   $("viewer-legend").hidden = true;
   $("regions").replaceChildren();
+  $("explanation-panel").hidden = true;
+  $("explanation-summary").textContent = "";
   $("class-probabilities").replaceChildren();
   $("probability-details").open = false;
   $("download-mask").removeAttribute("href");
@@ -73,6 +159,8 @@ function clearFile() {
   updateControls();
 }
 function setView(view) {
+  viewer.comparing = false;
+  $("hold-original").setAttribute("aria-pressed", "false");
   viewer.view = view;
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.classList.toggle("selected", button.dataset.view === view);
@@ -87,10 +175,11 @@ function setView(view) {
   $("roi-legend").disabled = mask || !viewer.roi;
   $("roi-legend").setAttribute("aria-pressed", String(viewer.showROI));
   $("mask-legend").style.visibility = mask || original ? "hidden" : "visible";
-  $("roi-legend").style.visibility =
-    mask || !viewer.roi ? "hidden" : "visible";
+  $("roi-legend").style.visibility = mask || !viewer.roi ? "hidden" : "visible";
   $("viewer-legend").hidden = !result;
   viewer.draw();
+  updateControls();
+  updateRegionMarkers();
 }
 async function selectFile(candidate) {
   if (!candidate || busy || reading) return;
@@ -110,7 +199,9 @@ async function selectFile(candidate) {
       return;
     }
     if (preview.naturalWidth * preview.naturalHeight > MAX_PIXELS)
-      throw new Error(`Изображение должно содержать не более ${MAX_PIXELS / 1_000_000} мегапикселей.`);
+      throw new Error(
+        `Изображение должно содержать не более ${MAX_PIXELS / 1_000_000} мегапикселей.`,
+      );
     if (originalURL) URL.revokeObjectURL(originalURL);
     originalURL = url;
     file = candidate;
@@ -143,28 +234,77 @@ async function selectFile(candidate) {
 function regionButtons(data) {
   const container = $("regions");
   container.replaceChildren();
+  markerButtons = [];
+  regionCards = [];
+  $("region-markers").replaceChildren();
   const regions = Array.isArray(data.regions) ? data.regions : [];
-  regions
-    .filter((r) => N.validBox(r, data.width, data.height))
-    .forEach((region, index) => {
-      const button = document.createElement("button");
-      button.className = "region-item";
-      button.type = "button";
-      button.setAttribute("aria-pressed", "false");
-      const name = document.createElement("span"),
-        area = document.createElement("span");
-      name.textContent = "Область " + (index + 1);
-      area.textContent = N.percent(region.pixels / (data.width * data.height));
-      button.append(name, area);
-      button.addEventListener("click", () => {
-        container
-          .querySelectorAll("button")
-          .forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
-        setView("overlay");
-        viewer.focus(region);
+  regions.forEach((region, index) => {
+    if (!N.validBox(region, data.width, data.height)) return;
+    const button = document.createElement("button");
+    button.className = "region-item";
+    button.type = "button";
+    button.setAttribute("aria-pressed", "false");
+    const name = document.createElement("span"),
+      area = document.createElement("span");
+    name.textContent = "Область " + (index + 1);
+    area.textContent = N.percent(region.pixels / (data.width * data.height));
+    button.append(name, area);
+    const description =
+      data.explanation?.version === 1
+        ? data.explanation.regions?.find((item) => item.index === index)
+        : null;
+    if (description) {
+      const copy = document.createElement("span");
+      copy.className = "region-copy";
+      const location = document.createElement("span");
+      location.className = "region-location";
+      location.textContent = description.location;
+      copy.append(name, area, location);
+      button.replaceChildren(copy);
+      if (typeof viewer.regionPreview === "function") {
+        const thumbnail = document.createElement("img");
+        thumbnail.src = viewer.regionPreview(region);
+        thumbnail.alt = "";
+        button.replaceChildren(thumbnail, copy);
+      }
+      button.setAttribute(
+        "aria-label",
+        description.text + " Приблизить область.",
+      );
+    }
+    button.addEventListener("click", () => selectRegion(index));
+    const marker = document.createElement("button");
+    marker.type = "button";
+    marker.className = "region-marker";
+    marker.textContent = String(index + 1);
+    marker.setAttribute(
+      "aria-label",
+      "Область " + (index + 1) + ": приблизить",
+    );
+    marker.addEventListener("click", () => selectRegion(index, true));
+    for (const item of [button, marker]) {
+      item.addEventListener("mouseenter", () => {
+        hoverRegion = index;
+        updateRegionMarkers();
       });
-      container.append(button);
-    });
+      item.addEventListener("mouseleave", () => {
+        hoverRegion = -1;
+        updateRegionMarkers();
+      });
+      item.addEventListener("focus", () => {
+        hoverRegion = index;
+        updateRegionMarkers();
+      });
+      item.addEventListener("blur", () => {
+        hoverRegion = -1;
+        updateRegionMarkers();
+      });
+    }
+    markerButtons[index] = marker;
+    regionCards[index] = button;
+    $("region-markers").append(marker);
+    container.append(button);
+  });
   $("region-note").hidden = !data.regions_truncated;
   $("region-note").textContent =
     "В списке 50 крупнейших областей. В маске сохранены все.";
@@ -198,7 +338,15 @@ function renderAttribution(data) {
     });
 }
 function renderResult(data) {
+  window.NonSlopVisualDescription?.setResult(data, file);
   renderAttribution(data);
+  const explanation = data.explanation;
+  const hasExplanation =
+    explanation?.version === 1 && typeof explanation.summary === "string";
+  $("explanation-panel").hidden = !hasExplanation;
+  $("explanation-summary").textContent = hasExplanation
+    ? explanation.summary
+    : "";
   regionButtons(data);
   $("area-value").textContent = N.percent(data.area_fraction);
   $("region-count").textContent = Number.isInteger(data.region_count)
@@ -375,6 +523,11 @@ async function downloadReport() {
       viewer.exportImage(false),
       viewer.exportImage(true),
       completedAt.toLocaleString("ru-RU"),
+      (result.regions || []).slice(0, 12).map((region, index) => ({
+        index,
+        original: viewer.regionPreview(region, false, 768),
+        overlay: viewer.regionPreview(region, true, 768),
+      })),
     );
     if (reportGeneration !== generation) return;
     const url = URL.createObjectURL(pdf);
@@ -404,7 +557,9 @@ async function closeAbout() {
   dialog.close();
   closingAbout = false;
 }
-$("about-project").addEventListener("click", () => $("about-dialog").showModal());
+$("about-project").addEventListener("click", () =>
+  $("about-dialog").showModal(),
+);
 $("close-about").addEventListener("click", closeAbout);
 $("about-dialog").addEventListener("cancel", (event) => {
   event.preventDefault();
@@ -414,7 +569,10 @@ fetch("/api/config")
   .then((response) => (response.ok ? response.json() : null))
   .then((config) => {
     const url = config?.telegram_url;
-    if (typeof url === "string" && /^https:\/\/t\.me\/[A-Za-z0-9_]{5,32}$/.test(url)) {
+    if (
+      typeof url === "string" &&
+      /^https:\/\/t\.me\/[A-Za-z0-9_]{5,32}$/.test(url)
+    ) {
       $("telegram-bot").href = url;
       $("telegram-bot").hidden = false;
     }
@@ -455,6 +613,7 @@ $("zoom-out").addEventListener("click", () => viewer.zoom(0.8));
 $("fit-image").addEventListener("click", () => viewer.fit());
 $("focus-findings").addEventListener("click", () => {
   if (result) {
+    activeRegion = hoverRegion = -1;
     setView("overlay");
     viewer.focus(result.findings_bounds);
   }
@@ -479,6 +638,49 @@ $("mask-opacity").addEventListener("input", () => {
   viewer.draw();
 });
 $("download-report").addEventListener("click", downloadReport);
+$("show-numbers").addEventListener("change", () => updateRegionMarkers());
+const holdButton = $("hold-original");
+holdButton.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  holdButton.setPointerCapture?.(event.pointerId);
+  startCompare();
+});
+for (const name of ["pointerup", "pointercancel", "lostpointercapture", "blur"])
+  holdButton.addEventListener(name, stopCompare);
+holdButton.addEventListener("keydown", (event) => {
+  if ([" ", "Enter"].includes(event.key)) {
+    event.preventDefault();
+    startCompare();
+  }
+});
+holdButton.addEventListener("keyup", (event) => {
+  if ([" ", "Enter"].includes(event.key)) {
+    event.preventDefault();
+    stopCompare();
+  }
+});
+window.addEventListener("blur", stopCompare);
+document.addEventListener?.("visibilitychange", () => {
+  if (document.hidden) stopCompare();
+});
+$("copy-result").addEventListener("click", async () => {
+  if (!result || busy) return;
+  const text = N.resultText(result),
+    token = generation;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (token === generation) $("copy-status").textContent = "";
+  } catch {
+    if (token !== generation) return;
+    const fallback = $("copy-fallback");
+    fallback.hidden = false;
+    fallback.value = text;
+    fallback.focus();
+    fallback.select();
+    $("copy-status").textContent = "Скопируйте выделенный текст.";
+  }
+});
 document.querySelectorAll("[data-example]").forEach((button) =>
   button.addEventListener("click", async () => {
     if (busy || reading) return;

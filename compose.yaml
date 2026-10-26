@@ -21,6 +21,10 @@ services:
       dockerfile: services/api/Dockerfile
     environment:
       INFERENCE_URL: http://inference:8001
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.deepseek.com}
+      OPENAI_MODEL: ${OPENAI_MODEL:-deepseek-flash}
+      DEEPSEEK_MAX_CALLS: ${DEEPSEEK_MAX_CALLS:-20}
     depends_on:
       inference:
         condition: service_healthy

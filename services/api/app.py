@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from services.common.http import UploadLimit, read_upload
+from services.api.visual_description import router as description_router
 
 
 @asynccontextmanager
@@ -26,6 +27,7 @@ async def lifespan(app):
 
 app = FastAPI(title="Non Slop - API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(UploadLimit)
+app.include_router(description_router)
 
 
 async def forward(method: str, path: str, **kwargs):

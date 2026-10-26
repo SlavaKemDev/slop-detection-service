@@ -8,6 +8,158 @@ const html = readFileSync(join(__dirname, "../frontend/index.html"), "utf8");
 const script = readFileSync(join(__dirname, "../frontend/app.js"), "utf8");
 const tick = () => new Promise(setImmediate);
 
+test("number markers select the same card, hover highlights, show-all clears selection", async () => {
+  const ui = page();
+  await ui.select(image("two.png"));
+  const regions = [
+    { x: 1, y: 1, width: 3, height: 3, pixels: 9 },
+    { x: 12, y: 5, width: 4, height: 3, pixels: 12 },
+  ];
+  ui.requests[0].respond({ ...result("raw"), regions });
+  await tick();
+  const markers = ui.get("region-markers").children,
+    cards = ui.get("regions").children;
+  assert.equal(markers.length, 2);
+  assert.equal(markers[1].textContent, "2");
+  cards[1].emit("mouseenter");
+  assert.equal(ui.get("region-highlight").hidden, false);
+  markers[1].click();
+  assert.deepEqual(ui.viewer.focused, regions[1]);
+  assert.equal(cards[1]["aria-pressed"], "true");
+  assert.equal(markers[1]["aria-pressed"], "true");
+  ui.get("focus-findings").click();
+  assert.equal(cards[1]["aria-pressed"], "false");
+  assert.equal(ui.get("region-highlight").hidden, true);
+});
+test("hold comparison restores mask on release, cancel, focus loss and keyboard", async () => {
+  const ui = page();
+  await ui.select(image("x.png"));
+  ui.requests[0].respond(result("raw"));
+  await tick();
+  const button = ui.get("hold-original"),
+    camera = { ...ui.viewer.camera };
+  for (const event of [
+    "pointerup",
+    "pointercancel",
+    "lostpointercapture",
+    "blur",
+  ]) {
+    button.emit("pointerdown", {
+      button: 0,
+      pointerId: 1,
+      preventDefault() {},
+    });
+    assert.equal(ui.viewer.comparing, true);
+    assert.equal(ui.get("region-markers").hidden, true);
+    button.emit(event);
+    assert.equal(ui.viewer.comparing, false);
+  }
+  button.emit("keydown", { key: " ", preventDefault() {} });
+  assert.equal(ui.viewer.comparing, true);
+  button.emit("keyup", { key: " ", preventDefault() {} });
+  assert.equal(ui.viewer.comparing, false);
+  button.emit("pointerdown", { button: 0, pointerId: 1, preventDefault() {} });
+  ui.window.emit("blur");
+  assert.equal(ui.viewer.comparing, false);
+  assert.deepEqual(ui.viewer.camera, camera);
+  assert.equal(ui.get("download-mask").href, "data:image/png;base64,raw");
+});
+test("copy summary and accessible clipboard-denied fallback", async () => {
+  const ui = page();
+  await ui.select(image("x.png"));
+  ui.requests[0].respond(result("raw"));
+  await tick();
+  ui.get("copy-result").click();
+  await tick();
+  assert.ok(ui.copied[0].startsWith("Non Slop:"));
+  assert.equal(ui.get("copy-status").textContent, "");
+  ui.clipboard.writeText = async () => {
+    throw new Error("denied");
+  };
+  ui.get("copy-result").click();
+  await tick();
+  assert.equal(ui.get("copy-fallback").hidden, false);
+  assert.equal(ui.get("copy-fallback").selected, true);
+  assert.equal(ui.get("copy-fallback").value, ui.copied[0]);
+  ui.get("clear-file").click();
+  assert.equal(ui.get("copy-fallback").hidden, true);
+});
+test("marker positions follow native pan/zoom and avoid a coincident neighbour", () => {
+  const regions = [
+    { x: 100, y: 100, width: 20, height: 20 },
+    { x: 100, y: 100, width: 20, height: 20 },
+  ];
+  const c = {
+    x: 10,
+    y: 20,
+    scale: 2,
+    width: 800,
+    height: 600,
+    iw: 1000,
+    ih: 1000,
+  };
+  const points = N.markerLayout(regions, c);
+  assert.equal(points[0].anchorX, 230);
+  assert.equal(points[0].anchorY, 240);
+  assert.ok(
+    Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y) >= 28,
+  );
+  assert.equal(N.markerLayout(regions, { ...c, x: -1000 })[0].visible, false);
+});
+
+test("all three demo buttons point to bundled JPEGs", () => {
+  const examples = [...html.matchAll(/data-example="([^"]+)"/g)].map(
+    (match) => match[1],
+  );
+  assert.deepEqual(examples, ["clean.jpg", "edited.jpg", "multiple.jpg"]);
+  for (const name of examples) {
+    const bytes = readFileSync(join(__dirname, "../frontend/examples", name));
+    assert.equal(bytes[0], 255);
+    assert.equal(bytes[1], 216);
+  }
+});
+test("server explanation is visible, safe as text, and cleared with file", async () => {
+  const ui = page();
+  await ui.select(image("explain.png"));
+  const text = "Модель выделила одну область <img onerror=bad()>.";
+  const region = { x: 2, y: 1, width: 8, height: 6, pixels: 30 };
+  ui.requests[0].respond({
+    ...result("x"),
+    regions: [region],
+    explanation: {
+      version: 1,
+      summary: text,
+      caveat: "Описание маски.",
+      location_method: "Сетка 3x3.",
+      regions: [
+        {
+          index: 0,
+          location: "вверху слева",
+          text: "Область 1: вверху слева.",
+        },
+      ],
+    },
+  });
+  await tick();
+  assert.equal(ui.get("explanation-panel").hidden, false);
+  assert.equal(ui.get("explanation-summary").textContent, text);
+  assert.equal(
+    ui.get("regions").children[0]["aria-label"],
+    "Область 1: вверху слева. Приблизить область.",
+  );
+  ui.get("clear-file").click();
+  assert.equal(ui.get("explanation-panel").hidden, true);
+  assert.equal(ui.get("explanation-summary").textContent, "");
+});
+test("older worker without explanation is still usable", async () => {
+  const ui = page();
+  await ui.select(image("old.png"));
+  ui.requests[0].respond(result("x"));
+  await tick();
+  assert.equal(ui.get("results").hidden, false);
+  assert.equal(ui.get("explanation-panel").hidden, true);
+});
+
 test("Telegram link uses one public config request and does not refetch during uploads", async () => {
   const ui = page();
   assert.equal(ui.configRequests.length, 1);
@@ -22,19 +174,31 @@ test("Telegram link uses one public config request and does not refetch during u
   await ui.select(image("second.png"));
   assert.equal(ui.configRequests.length, 1);
 });
-for (const telegram_url of [null, "", "javascript:alert(1)", "https://t.me.evil.test/NonSlopBot", "https://t.me/NonSlopBot?start=x", "https://t.me/NonSlopBot\n"]) {
-  test("Telegram link stays hidden for invalid config: " + JSON.stringify(telegram_url), async () => {
-    const ui = page();
-    ui.configRequests[0].respond({ telegram_url });
-    await tick();
-    assert.equal(ui.get("telegram-bot").hidden, true);
-    assert.equal(ui.get("telegram-bot").href, undefined);
-  });
+for (const telegram_url of [
+  null,
+  "",
+  "javascript:alert(1)",
+  "https://t.me.evil.test/NonSlopBot",
+  "https://t.me/NonSlopBot?start=x",
+  "https://t.me/NonSlopBot\n",
+]) {
+  test(
+    "Telegram link stays hidden for invalid config: " +
+      JSON.stringify(telegram_url),
+    async () => {
+      const ui = page();
+      ui.configRequests[0].respond({ telegram_url });
+      await tick();
+      assert.equal(ui.get("telegram-bot").hidden, true);
+      assert.equal(ui.get("telegram-bot").href, undefined);
+    },
+  );
 }
 for (const failure of ["network", "http", "json"]) {
   test("config failure leaves upload usable: " + failure, async () => {
     const ui = page();
-    if (failure === "network") ui.configRequests[0].reject(new Error("offline"));
+    if (failure === "network")
+      ui.configRequests[0].reject(new Error("offline"));
     else if (failure === "json") ui.configRequests[0].respondInvalidJSON();
     else ui.configRequests[0].respond({}, false, 503);
     await tick();
@@ -54,46 +218,64 @@ test("about dialog closes without delay when animations are disabled", async () 
   assert.equal(ui.get("about-dialog").open, false);
 });
 for (const method of ["cross", "Escape"]) {
-  test("about dialog reverses both animations before closing: " + method, async () => {
-    const ui = page(), dialog = ui.get("about-dialog");
-    const finishes = [], reversals = [0, 0];
-    const animations = reversals.map((_, i) => ({
-      reverse() { reversals[i]++; },
-      finished: new Promise((resolve) => finishes.push(resolve)),
-    }));
-    dialog.getAnimations = (options) => {
-      assert.equal(options.subtree, true);
-      return animations;
-    };
-    let prevented = 0;
-    const close = () => method === "cross" ? ui.get("close-about").click() :
-      dialog.emit("cancel", { preventDefault() { prevented++; } });
-    ui.get("about-project").click();
-    close();
-    close();
-    assert.deepEqual(reversals, [1, 1]);
-    assert.equal(prevented, method === "Escape" ? 2 : 0);
-    assert.equal(dialog.open, true);
-    finishes[0]();
-    await tick();
-    assert.equal(dialog.open, true);
-    finishes[1]();
-    await tick();
-    assert.equal(dialog.open, false);
-    ui.get("about-project").click();
-    dialog.getAnimations = () => [];
-    close();
-    await tick();
-    assert.equal(dialog.open, false);
-  });
+  test(
+    "about dialog reverses both animations before closing: " + method,
+    async () => {
+      const ui = page(),
+        dialog = ui.get("about-dialog");
+      const finishes = [],
+        reversals = [0, 0];
+      const animations = reversals.map((_, i) => ({
+        reverse() {
+          reversals[i]++;
+        },
+        finished: new Promise((resolve) => finishes.push(resolve)),
+      }));
+      dialog.getAnimations = (options) => {
+        assert.equal(options.subtree, true);
+        return animations;
+      };
+      let prevented = 0;
+      const close = () =>
+        method === "cross"
+          ? ui.get("close-about").click()
+          : dialog.emit("cancel", {
+              preventDefault() {
+                prevented++;
+              },
+            });
+      ui.get("about-project").click();
+      close();
+      close();
+      assert.deepEqual(reversals, [1, 1]);
+      assert.equal(prevented, method === "Escape" ? 2 : 0);
+      assert.equal(dialog.open, true);
+      finishes[0]();
+      await tick();
+      assert.equal(dialog.open, true);
+      finishes[1]();
+      await tick();
+      assert.equal(dialog.open, false);
+      ui.get("about-project").click();
+      dialog.getAnimations = () => [];
+      close();
+      await tick();
+      assert.equal(dialog.open, false);
+    },
+  );
 }
 test("cancelling an animation does not leave the about dialog stuck open", async () => {
-  const ui = page(), dialog = ui.get("about-dialog");
+  const ui = page(),
+    dialog = ui.get("about-dialog");
   let cancel;
-  dialog.getAnimations = () => [{
-    reverse() {},
-    finished: new Promise((resolve, reject) => { cancel = reject; }),
-  }];
+  dialog.getAnimations = () => [
+    {
+      reverse() {},
+      finished: new Promise((resolve, reject) => {
+        cancel = reject;
+      }),
+    },
+  ];
   ui.get("about-project").click();
   ui.get("close-about").click();
   cancel(new Error("Animation cancelled"));
@@ -232,6 +414,12 @@ function element(tag = "") {
     querySelectorAll() {
       return this.children;
     },
+    focus() {
+      this.focused = true;
+    },
+    select() {
+      this.selected = true;
+    },
   };
 }
 function page(corrupt = false, size = { width: 20, height: 10 }) {
@@ -248,12 +436,27 @@ function page(corrupt = false, size = { width: 20, height: 10 }) {
     configRequests = [],
     revoked = [],
     timers = new Map();
+  const copied = [];
+  const clipboard = {
+    writeText: async (text) => {
+      copied.push(text);
+    },
+  };
   let timerId = 0,
     viewer;
   class MockViewer {
     constructor() {
       viewer = this;
       this.showROI = true;
+      this.camera = {
+        x: 0,
+        y: 0,
+        scale: 1,
+        width: 800,
+        height: 600,
+        iw: size.width,
+        ih: size.height,
+      };
     }
     setImage(i) {
       this.image = i;
@@ -284,6 +487,7 @@ function page(corrupt = false, size = { width: 20, height: 10 }) {
       createElement: () => element(),
     },
     window,
+    navigator: { clipboard },
     AbortController,
     FormData,
     File,
@@ -315,13 +519,22 @@ function page(corrupt = false, size = { width: 20, height: 10 }) {
           ...options,
           respond: (data, ok = true, status = 200) =>
             resolve({ ok, status, json: async () => data }),
-          respondInvalidJSON: () => resolve({ ok: true, json: async () => { throw new Error("invalid JSON"); } }),
+          respondInvalidJSON: () =>
+            resolve({
+              ok: true,
+              json: async () => {
+                throw new Error("invalid JSON");
+              },
+            }),
           reject,
         }),
       ),
   });
   return {
     get,
+    window,
+    clipboard,
+    copied,
     requests,
     configRequests,
     revoked,
@@ -379,17 +592,32 @@ test("corrupt file does not trigger inference", async () => {
   assert.equal(ui.get("error-message").hidden, false);
   assert.equal(ui.get("file-input").disabled, false);
 });
-for (const size of [{ width: 3672, height: 4896 }, { width: 6000, height: 4000 }])
-  test("full resolution upload and result are accepted: " + size.width + "x" + size.height, async () => {
-    const ui = page(false, size);
-    await ui.select(image("photo.png"));
-    assert.equal(ui.requests.length, 1);
-    ui.requests[0].respond({ ...result("native-mask"), ...size });
-    await tick();
-    assert.equal(ui.get("results").hidden, false);
-    assert.equal(ui.get("dimensions").textContent, size.width + " × " + size.height + " px");
-    assert.equal(ui.get("download-mask").href, "data:image/png;base64,native-mask");
-  });
+for (const size of [
+  { width: 3672, height: 4896 },
+  { width: 6000, height: 4000 },
+])
+  test(
+    "full resolution upload and result are accepted: " +
+      size.width +
+      "x" +
+      size.height,
+    async () => {
+      const ui = page(false, size);
+      await ui.select(image("photo.png"));
+      assert.equal(ui.requests.length, 1);
+      ui.requests[0].respond({ ...result("native-mask"), ...size });
+      await tick();
+      assert.equal(ui.get("results").hidden, false);
+      assert.equal(
+        ui.get("dimensions").textContent,
+        size.width + " × " + size.height + " px",
+      );
+      assert.equal(
+        ui.get("download-mask").href,
+        "data:image/png;base64,native-mask",
+      );
+    },
+  );
 test("images above 24 megapixels are rejected before upload", async () => {
   const ui = page(false, { width: 6001, height: 4000 });
   await ui.select(image("oversized.png"));
@@ -675,10 +903,15 @@ function realViewer(document) {
   const canvas = element();
   const bounds = { left: 30, top: 40, width: 800, height: 600 };
   const context = Object.fromEntries(
-    ["setTransform", "clearRect", "save", "drawImage", "restore", "setLineDash", "strokeRect"].map((name) => [
-      name,
-      () => {},
-    ]),
+    [
+      "setTransform",
+      "clearRect",
+      "save",
+      "drawImage",
+      "restore",
+      "setLineDash",
+      "strokeRect",
+    ].map((name) => [name, () => {}]),
   );
   canvas.getContext = () => context;
   canvas.getBoundingClientRect = () => bounds;
@@ -689,13 +922,16 @@ function realViewer(document) {
     if (type === "wheel") wheelOptions.push(options);
   };
   const window = { devicePixelRatio: 1 };
-  runInNewContext(readFileSync(join(__dirname, "../frontend/viewer.js"), "utf8"), {
-    window,
-    document,
-    ResizeObserver: class {
-      observe() {}
+  runInNewContext(
+    readFileSync(join(__dirname, "../frontend/viewer.js"), "utf8"),
+    {
+      window,
+      document,
+      ResizeObserver: class {
+        observe() {}
+      },
     },
-  });
+  );
   const zooms = [];
   const viewer = new window.NonSlop.Viewer(canvas, (zoom) => zooms.push(zoom));
   return { viewer, canvas, bounds, zooms, wheelOptions };
@@ -728,7 +964,9 @@ test("trackpad pinch zooms around the cursor and cancels browser zoom", () => {
     deltaY: -10,
     clientX: bounds.left + 320,
     clientY: bounds.top + 240,
-    preventDefault() { prevented++; },
+    preventDefault() {
+      prevented++;
+    },
   };
   assert.equal(wheelOptions[0].passive, false);
   canvas.emit("wheel", wheel);
@@ -750,7 +988,9 @@ test("wheel and pinch leave browser behavior alone without an image", () => {
     canvas.emit("wheel", {
       ctrlKey,
       deltaY: -100,
-      preventDefault() { prevented = true; },
+      preventDefault() {
+        prevented = true;
+      },
     });
   assert.equal(prevented, false);
   assert.equal(viewer.camera.scale, 1);
@@ -779,8 +1019,11 @@ test("report export preserves an irregular mask and never draws the ROI rectangl
         },
         getImageData: () => ({ data: source.pixels }),
         createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
-        putImageData: (data) => { canvas.pixels = data.data; },
-        strokeRect: () => assert.fail("The report must export the mask, not the ROI rectangle"),
+        putImageData: (data) => {
+          canvas.pixels = data.data;
+        },
+        strokeRect: () =>
+          assert.fail("The report must export the mask, not the ROI rectangle"),
       };
       canvas.getContext = () => context;
       return canvas;
@@ -795,7 +1038,7 @@ test("report export preserves an irregular mask and never draws the ROI rectangl
   viewer.setMask({ ...photo, pixels }, { x: 1, y: 1, width: 3, height: 3 });
   assert.deepEqual(
     Array.from(viewer.fill.pixels).filter((_, i) => i % 4 === 3),
-    Array.from({ length: 25 }, (_, i) => selected.includes(i) ? 255 : 0),
+    Array.from({ length: 25 }, (_, i) => (selected.includes(i) ? 255 : 0)),
   );
   viewer.view = "original";
   for (const overlay of [false, true]) {
@@ -814,13 +1057,21 @@ test("PDF keeps the verdict, useful details and robot without technical clutter"
     requests = [];
   class PDF {
     constructor() {
+      let pages = 1;
       return new Proxy(this, {
         get: (obj, key) =>
-          key === "splitTextToSize"
-            ? (s) => [s]
-            : key === "output"
-              ? () => new Blob(["%PDF-1.3"], { type: "application/pdf" })
-              : (...args) => calls.push([key, ...args]),
+          key === "getNumberOfPages"
+            ? () => pages
+            : key === "addPage"
+              ? () => {
+                  pages++;
+                  calls.push(["addPage"]);
+                }
+              : key === "splitTextToSize"
+                ? (s) => [s]
+                : key === "output"
+                  ? () => new Blob(["%PDF-1.3"], { type: "application/pdf" })
+                  : (...args) => calls.push([key, ...args]),
       });
     }
   }
@@ -841,7 +1092,12 @@ test("PDF keeps the verdict, useful details and robot without technical clutter"
     },
   );
   for (const [area_fraction, edit_source, title, attribution] of [
-    [0, null, "Вероятно, настоящее изображение", "Источник генерации не определяется"],
+    [
+      0,
+      null,
+      "Вероятно, настоящее изображение",
+      "Источник генерации не определяется",
+    ],
     [
       0.009999,
       { label: "ps" },
@@ -872,7 +1128,12 @@ test("PDF keeps the verdict, useful details and robot without technical clutter"
       "Вероятная ИИ-генерация",
       "Способ изменения определить не удалось.",
     ],
-    [0.01, null, "Вероятная ИИ-генерация", "Способ изменения определить не удалось."],
+    [
+      0.01,
+      null,
+      "Вероятная ИИ-генерация",
+      "Способ изменения определить не удалось.",
+    ],
   ]) {
     calls.length = 0;
     const blob = await window.NonSlopPDF.create(
@@ -892,16 +1153,40 @@ test("PDF keeps the verdict, useful details and robot without technical clutter"
     );
     assert.equal(blob.type, "application/pdf");
     assert.equal(calls.filter((c) => c[0] === "addPage").length, 0);
-    assert.equal(calls.filter((c) => c[0] === "addImage").length, area_fraction === 0 ? 2 : 3);
-    assert.ok(calls.some((c) => c[0] === "addFont" && c[1] === "DejaVuSans.ttf"));
+    assert.equal(
+      calls.filter((c) => c[0] === "addImage").length,
+      area_fraction === 0 ? 2 : 3,
+    );
+    assert.ok(
+      calls.some((c) => c[0] === "addFont" && c[1] === "DejaVuSans.ttf"),
+    );
     assert.ok(calls.some((c) => c[0] === "text" && c[1].includes(title)));
-    assert.equal(JSON.stringify(calls).includes(attribution), area_fraction >= 0.01);
+    assert.equal(
+      JSON.stringify(calls).includes(attribution),
+      area_fraction >= 0.01,
+    );
     assert.ok(JSON.stringify(calls).includes("Non Slop"));
-    assert.equal(JSON.stringify(calls).includes("не вероятность подделки"), area_fraction > 0);
-    assert.ok(JSON.stringify(calls).includes("Автоматическая проверка может ошибаться"));
+    assert.equal(
+      JSON.stringify(calls).includes("Цветом выделены найденные области."),
+      area_fraction > 0,
+    );
+    assert.ok(
+      !JSON.stringify(calls).includes(
+        "Автоматическая проверка может ошибаться",
+      ),
+    );
     if (area_fraction > 0 && area_fraction < 0.01)
       assert.ok(JSON.stringify(calls).includes("Выделено: < 1 %"));
-    for (const internal of ["private-checkpoint-hash", "private-gpu-device", "<script>bad()", "SHA256", "ROI", " px", "Время модели", "Параметры проверки"])
+    for (const internal of [
+      "private-checkpoint-hash",
+      "private-gpu-device",
+      "<script>bad()",
+      "SHA256",
+      "ROI",
+      " px",
+      "Время модели",
+      "Параметры проверки",
+    ])
       assert.ok(!JSON.stringify(calls).includes(internal), internal);
     for (const image of calls.filter((c) => c[0] === "addImage")) {
       assert.ok(image[4] >= 0 && image[5] > 0 && image[6] > 0);

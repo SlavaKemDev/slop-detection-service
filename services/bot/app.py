@@ -136,9 +136,16 @@ def format_result(result: dict) -> str:
     percent = "< 0.1" if 0 < area < 0.001 else f"{area * 100:.1f}"
     if not manipulated and percent == "1.0":
         percent = "< 1"
-    lines = [f"# {verdict}", f"**Область возможных изменений:** {percent} %",
-             "<footer>Результат - прогноз модели. Площадь маски не означает вероятность генерации.</footer>"]
+    lines = [f"# {verdict}", f"**Область возможных изменений:** {percent} %"]
     source = result.get("edit_source") or {}
+    explanation = result.get("explanation")
+    if isinstance(explanation, dict) and explanation.get("version") == 1:
+        lines.append("## Что обнаружено\n\n" + explanation["summary"])
+        details = explanation.get("regions", [])
+        if details:
+            lines.append("\n".join("- " + item["text"] for item in details[:3]))
+        if explanation.get("total_count", 0) > 3:
+            lines.append("В сообщении описаны только три крупнейшие области, остальные выделения не перечислены.")
     label = source.get("label")
     probabilities = source.get("probabilities")
     if probabilities and not source.get("empty_view"):
@@ -163,9 +170,7 @@ def format_result(result: dict) -> str:
             if name == label:
                 title, score = f"**{title}**", f"**{score}**"
             rows.append(f"| {title} | {score} |")
-        lines.extend(["<details><summary>Оценки вариантов</summary>", "\n".join(rows),
-                      "<footer>Проценты в таблице - оценки модели по типам обработки, "
-                      "а не доля измененных пикселей.</footer>", "</details>"])
+        lines.extend(["<details><summary>Оценки вариантов</summary>", "\n".join(rows), "</details>"])
     else:
         lines.append("Оценки типов обработки недоступны.")
     return "\n\n".join(lines)
