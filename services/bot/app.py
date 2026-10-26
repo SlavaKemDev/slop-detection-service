@@ -31,9 +31,9 @@ SOURCE_NAMES = {
     "non-ai": "Без ИИ-изменений",
 }
 PRIVATE_USAGE = "В ЛС просто пришлите фото или файл JPEG, PNG, WebP без команды."
-CHAT_USAGE = "В чатах ответьте на фото или файл командой /check@NonSlopBot."
-MENTION_USAGE = ("В любом чате можно отправить фото с @NonSlopBot в начале подписи "
-                 "или ответить на фото сообщением, начинающимся с @NonSlopBot.")
+CHAT_USAGE = "В чатах ответьте на фото или файл командой /check@{username}."
+MENTION_USAGE = ("В любом чате можно отправить фото с @{username} в начале подписи "
+                 "или ответить на фото сообщением, начинающимся с @{username}.")
 USAGE = f"{PRIVATE_USAGE}\n\n{CHAT_USAGE}\n\n{MENTION_USAGE}"
 log = logging.getLogger(__name__)
 router = Router()
@@ -52,11 +52,9 @@ class UploadBuffer(io.BytesIO):
 
 async def download_image(message: Message, bot: Bot) -> tuple[bytes, bool]:
     source = message if message.photo or message.document else message.reply_to_message
-    if source is None:
-        raise CheckError(USAGE)
+    if source is None or not (source.photo or source.document):
+        raise CheckError(USAGE.format(username=(await bot.me()).username))
     image = source.photo[-1] if source.photo else source.document
-    if image is None:
-        raise CheckError(USAGE)
     if image.file_size is not None and image.file_size > MAX_UPLOAD:
         raise CheckError("Максимальный размер файла - 20 МиБ.")
     file = await bot.get_file(image.file_id)
@@ -190,12 +188,13 @@ async def send_reply(message: Message, bot: Bot, text: str) -> dict:
 
 
 @router.message(Command("start"))
-async def start(message: Message):
+async def start(message: Message, bot: Bot):
+    username = (await bot.me()).username
     instructions = PRIVATE_USAGE if message.chat.type == "private" else CHAT_USAGE
-    await message.answer(
+    await message.answer((
         "Ищу возможные ИИ-изменения на фотографиях и показываю подозрительные области.\n\n"
         f"{instructions}\n\n{MENTION_USAGE}\n\n"
-        "Чтобы сохранить качество, отправляйте изображение как файл.")
+        "Чтобы сохранить качество, отправляйте изображение как файл.").format(username=username))
 
 
 async def leading_mention(message: Message, bot: Bot) -> bool:
