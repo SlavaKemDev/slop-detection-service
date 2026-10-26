@@ -118,6 +118,7 @@ function updateControls() {
     !$("error-message").textContent || !file || busy || reading;
 }
 function resetResult() {
+  window.NonSlopVisualDescription?.reset();
   result = null;
   activeRegion = hoverRegion = -1;
   markerButtons = [];
@@ -337,6 +338,7 @@ function renderAttribution(data) {
     });
 }
 function renderResult(data) {
+  window.NonSlopVisualDescription?.setResult(data, file);
   renderAttribution(data);
   const explanation = data.explanation;
   const hasExplanation =
