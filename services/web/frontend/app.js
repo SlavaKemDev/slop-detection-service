@@ -1,286 +1,486 @@
 "use strict";
-
 const $ = (id) => document.getElementById(id);
+const N = window.NonSlop;
+const MAX_PIXELS = 24_000_000;
 const input = $("file-input");
 const dropzone = $("dropzone");
-const original = $("original-image");
-const resultImage = $("result-image");
-const viewButtons = document.querySelectorAll("[data-view]");
-const probabilityInfo = $("probability-info");
-const probabilityToggle = $("probability-toggle");
-let file = null;
-let result = null;
-let busy = false;
-let reading = false;
-let originalURL = null;
-let pendingRequest = null;
-let currentView = "original";
-
-function setProbabilityTooltip(open) {
-  open = open && !probabilityInfo.hidden;
-  $("probability-tooltip").hidden = !open;
-  probabilityToggle.setAttribute("aria-expanded", String(open));
-}
-
-probabilityInfo.addEventListener("pointerenter", () => setProbabilityTooltip(true));
-probabilityInfo.addEventListener("pointerleave", () => {
-  if (document.activeElement !== probabilityToggle) setProbabilityTooltip(false);
+const viewer = new N.Viewer($("inspection-canvas"), (zoom) => {
+  $("zoom-value").textContent = zoom + "%";
 });
-probabilityToggle.addEventListener("focus", () => setProbabilityTooltip(true));
-probabilityToggle.addEventListener("blur", () => setProbabilityTooltip(false));
-probabilityToggle.addEventListener("click", () => setProbabilityTooltip(true));
-window.addEventListener("pointerdown", (event) => {
-  if (!probabilityInfo.contains(event.target)) setProbabilityTooltip(false);
-});
-window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") setProbabilityTooltip(false);
-});
+let file = null,
+  result = null,
+  busy = false,
+  reading = false,
+  originalURL = null;
+let pendingRequest = null,
+  generation = 0,
+  completedAt = null;
 
-function updateROI() {
-  const frame = $("roi-frame"), caption = $("roi-caption");
-  frame.hidden = caption.hidden = true;
-  if (!result || busy || reading || currentView === "mask" || !$("error-message").hidden) return;
-  const { roi, width, height } = result;
-  if (!roi || ![width, height, roi.x, roi.y, roi.width, roi.height].every(Number.isInteger)
-      || width < 1 || height < 1 || roi.x < 0 || roi.y < 0 || roi.width < 1 || roi.height < 1
-      || roi.x + roi.width > width || roi.y + roi.height > height) return;
-  const image = currentView === "original" ? original : resultImage;
-  if (!image.complete || image.naturalWidth !== width || image.naturalHeight !== height) return;
-  const bounds = image.getBoundingClientRect(), stage = $("image-stage").getBoundingClientRect();
-  if (bounds.width <= 0 || bounds.height <= 0) return;
-  frame.style.left = `${bounds.left - stage.left + roi.x * bounds.width / width}px`;
-  frame.style.top = `${bounds.top - stage.top + roi.y * bounds.height / height}px`;
-  frame.style.width = `${roi.width * bounds.width / width}px`;
-  frame.style.height = `${roi.height * bounds.height / height}px`;
-  frame.hidden = caption.hidden = false;
+function loadImage(src) {
+  const image = new Image();
+  image.src = src;
+  return image.decode().then(() => image);
 }
-
-original.addEventListener("load", updateROI);
-resultImage.addEventListener("load", updateROI);
-window.addEventListener("resize", updateROI);
-if (typeof ResizeObserver === "function") {
-  const observer = new ResizeObserver(updateROI);
-  [original, resultImage, $("image-stage")].forEach((element) => observer.observe(element));
-}
-
 function showError(message = "") {
   $("error-message").textContent = message;
   $("error-message").hidden = !message;
-  updateROI();
+  $("retry").hidden = !message || !file || busy || reading;
 }
-
-function updateButtons() {
+function updateControls() {
   input.disabled = busy || reading;
   $("choose-file").disabled = busy || reading;
-  $("clear-file").disabled = reading;
-  viewButtons.forEach((button) => { button.disabled = busy; });
-  updateROI();
-}
-
-function setView(view) {
-  if (view !== "original" && !result) return;
-  currentView = view;
-  original.hidden = view !== "original";
-  resultImage.hidden = view === "original";
-  $("image-stage").classList.toggle("mask-view", view === "mask");
-  if (view !== "original") {
-    resultImage.src = `data:image/png;base64,${view === "mask" ? result.mask_base64 : result.overlay_base64}`;
-    resultImage.alt = view === "mask" ? "Бинарная маска: белым отмечены предполагаемые ИИ-изменения" : "Предполагаемые ИИ-изменения выделены цветом";
-  }
-  viewButtons.forEach((button) => {
-    const active = button.dataset.view === view;
-    button.classList.toggle("selected", active);
-    button.setAttribute("aria-pressed", String(active));
+  document.querySelectorAll("[data-example]").forEach((button) => {
+    button.disabled = busy || reading;
   });
-  updateROI();
+  document.querySelectorAll("[data-view]").forEach((button) => {
+    button.disabled = busy || !result;
+  });
+  $("download-report").disabled = !result || busy;
+  $("analyzing-state").hidden = !busy;
+  $("result-placeholder").hidden = !busy;
+  $("image-stage").setAttribute("aria-busy", String(busy));
+  $("retry").hidden =
+    !$("error-message").textContent || !file || busy || reading;
 }
-
-async function selectFile(candidate) {
-  if (!candidate || busy || reading) return;
-  showError();
-  if (!/^image\/(jpeg|png|webp)$/.test(candidate.type)) return showError("Выберите JPG, PNG или WebP.");
-  if (candidate.size > 20 * 1024 * 1024) return showError("Размер файла превышает 20 МБ.");
-  reading = true;
-  updateButtons();
-  const previewURL = URL.createObjectURL(candidate);
-  try {
-    const preview = new Image();
-    preview.src = previewURL;
-    await preview.decode();
-    if (originalURL) URL.revokeObjectURL(originalURL);
-    originalURL = previewURL;
-    original.src = previewURL;
-    file = candidate;
-    result = null;
-    $("empty-state").hidden = true;
-    dropzone.classList.add("has-image");
-    $("results").hidden = true;
-    $("toolbar").hidden = false;
-    $("dimensions").textContent = `${preview.naturalWidth} × ${preview.naturalHeight} px`;
-    $("file-name").textContent = candidate.name;
-    setView("original");
-  } catch {
-    URL.revokeObjectURL(previewURL);
-    showError("Не удалось прочитать изображение. Выберите другой файл.");
-    return;
-  } finally {
-    reading = false;
-    updateButtons();
-  }
-  await analyzeImage();
+function resetResult() {
+  result = null;
+  completedAt = null;
+  $("results").hidden = true;
+  $("result-placeholder").hidden = false;
+  $("display-options").hidden = true;
+  $("viewer-legend").hidden = true;
+  $("regions").replaceChildren();
+  $("class-probabilities").replaceChildren();
+  $("probability-details").open = false;
+  $("download-mask").removeAttribute("href");
 }
-
-$("choose-file").addEventListener("click", () => input.click());
-$("clear-file").addEventListener("click", () => {
+function clearFile() {
+  generation++;
   pendingRequest?.abort();
   pendingRequest = null;
   file = null;
-  result = null;
-  busy = false;
+  busy = reading = false;
   input.value = "";
   if (originalURL) URL.revokeObjectURL(originalURL);
   originalURL = null;
-  original.removeAttribute("src");
-  resultImage.removeAttribute("src");
-  $("download-mask").removeAttribute("href");
-  setView("original");
-  original.hidden = true;
-  $("toolbar").hidden = true;
-  $("results").hidden = true;
-  setProbabilityTooltip(false);
-  $("analyzing-state").hidden = true;
-  $("empty-state").hidden = false;
-  $("image-stage").setAttribute("aria-busy", "false");
-  dropzone.classList.remove("has-image", "dragging");
+  viewer.clear();
+  resetResult();
   showError();
-  updateButtons();
+  $("loaded-workspace").hidden = true;
+  $("empty-state").hidden = false;
+  $("intro").hidden = $("examples").hidden = false;
+  dropzone.classList.remove("has-image", "dragging");
+  updateControls();
+}
+function setView(view) {
+  viewer.view = view;
+  document.querySelectorAll("[data-view]").forEach((button) => {
+    button.classList.toggle("selected", button.dataset.view === view);
+    button.setAttribute("aria-pressed", String(button.dataset.view === view));
+  });
+  const mask = view === "mask",
+    original = view === "original";
+  $("mask-color").disabled =
+    $("mask-style").disabled =
+    $("mask-opacity").disabled =
+      mask || original;
+  $("roi-legend").disabled = mask || !viewer.roi;
+  $("roi-legend").setAttribute("aria-pressed", String(viewer.showROI));
+  $("mask-legend").style.visibility = mask || original ? "hidden" : "visible";
+  $("roi-legend").style.visibility =
+    mask || !viewer.roi ? "hidden" : "visible";
+  $("viewer-legend").hidden = !result;
+  viewer.draw();
+}
+async function selectFile(candidate) {
+  if (!candidate || busy || reading) return;
+  showError();
+  if (!/^image\/(jpeg|png|webp)$/.test(candidate.type))
+    return showError("Выберите JPG, PNG или WebP.");
+  if (candidate.size > 20 * 1024 * 1024)
+    return showError("Размер файла превышает 20 МиБ.");
+  const token = ++generation;
+  reading = true;
+  updateControls();
+  const url = URL.createObjectURL(candidate);
+  try {
+    const preview = await loadImage(url);
+    if (token !== generation) {
+      URL.revokeObjectURL(url);
+      return;
+    }
+    if (preview.naturalWidth * preview.naturalHeight > MAX_PIXELS)
+      throw new Error(`Изображение должно содержать не более ${MAX_PIXELS / 1_000_000} мегапикселей.`);
+    if (originalURL) URL.revokeObjectURL(originalURL);
+    originalURL = url;
+    file = candidate;
+    resetResult();
+    $("empty-state").hidden = $("intro").hidden = $("examples").hidden = true;
+    $("loaded-workspace").hidden = false;
+    dropzone.classList.add("has-image");
+    $("file-name").textContent = candidate.name;
+    $("dimensions").textContent =
+      preview.naturalWidth + " × " + preview.naturalHeight + " px";
+    viewer.setImage(preview);
+    setView("original");
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    if (token === generation)
+      showError(
+        error.message.includes("мегапикселей")
+          ? error.message
+          : "Не удалось прочитать изображение. Выберите другой файл.",
+      );
+    return;
+  } finally {
+    if (token === generation) {
+      reading = false;
+      updateControls();
+    }
+  }
+  if (token === generation) await analyzeImage();
+}
+function regionButtons(data) {
+  const container = $("regions");
+  container.replaceChildren();
+  const regions = Array.isArray(data.regions) ? data.regions : [];
+  regions
+    .filter((r) => N.validBox(r, data.width, data.height))
+    .forEach((region, index) => {
+      const button = document.createElement("button");
+      button.className = "region-item";
+      button.type = "button";
+      button.setAttribute("aria-pressed", "false");
+      const name = document.createElement("span"),
+        area = document.createElement("span");
+      name.textContent = "Область " + (index + 1);
+      area.textContent = N.percent(region.pixels / (data.width * data.height));
+      button.append(name, area);
+      button.addEventListener("click", () => {
+        container
+          .querySelectorAll("button")
+          .forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
+        setView("overlay");
+        viewer.focus(region);
+      });
+      container.append(button);
+    });
+  $("region-note").hidden = !data.regions_truncated;
+  $("region-note").textContent =
+    "В списке 50 крупнейших областей. В маске сохранены все.";
+}
+function renderAttribution(data) {
+  const s = N.summary(data);
+  $("result-title").textContent = s.title;
+  $("verdict-badge").textContent = s.disagreement
+    ? "Неоднозначный результат"
+    : "Результат проверки";
+  $("verdict-badge").classList.toggle("clean", !s.positive);
+  $("edit-source").textContent = s.attribution;
+  $("attribution-note").textContent = s.note;
+  $("attribution-note").hidden = !s.note;
+  $("probability-details").hidden = !s.probabilities;
+  const list = $("class-probabilities");
+  list.replaceChildren();
+  if (s.probabilities)
+    N.classes.forEach((label) => {
+      const row = document.createElement("div"),
+        term = document.createElement("dt"),
+        value = document.createElement("dd");
+      const meter = document.createElement("div"),
+        fill = document.createElement("span");
+      term.textContent = N.labels[label];
+      value.textContent = N.percent(s.probabilities[label]);
+      meter.className = "probability-meter";
+      meter.setAttribute("aria-hidden", "true");
+      fill.style.width = s.probabilities[label] * 100 + "%";
+      meter.append(fill);
+      row.append(term, value, meter);
+      list.append(row);
+    });
+}
+function renderResult(data) {
+  renderAttribution(data);
+  regionButtons(data);
+  $("area-value").textContent = N.percent(data.area_fraction);
+  $("region-count").textContent = Number.isInteger(data.region_count)
+    ? data.region_count.toLocaleString("ru-RU")
+    : "—";
+  $("focus-findings").disabled = !N.validBox(
+    data.findings_bounds,
+    data.width,
+    data.height,
+  );
+  $("download-mask").href = "data:image/png;base64," + data.mask_base64;
+  $("download-mask").download =
+    file.name.replace(/\.[^.]+$/, "") + "-nonslop-mask.png";
+  $("results").hidden = false;
+  $("result-placeholder").hidden = true;
+  $("display-options").hidden = false;
+  $("dimensions").textContent = data.width + " × " + data.height + " px";
+  setView("overlay");
+}
+async function analyzeImage() {
+  if (!file || busy || reading) return;
+  showError();
+  resetResult();
+  busy = true;
+  $("analyzing-label").textContent = "Загружаем изображение…";
+  updateControls();
+  viewer.mask =
+    viewer.fill =
+    viewer.edge =
+    viewer.blackEdge =
+    viewer.roi =
+      null;
+  viewer.draw();
+  const token = generation,
+    controller = new AbortController();
+  pendingRequest = controller;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 185000);
+  try {
+    const form = new FormData();
+    form.append("file", file);
+    const response = await fetch("/api/analyze", {
+      method: "POST",
+      body: form,
+      signal: controller.signal,
+    });
+    if (token !== generation || pendingRequest !== controller) return;
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(
+        typeof payload.detail === "string"
+          ? payload.detail
+          : "Не удалось выполнить анализ. Повторите проверку.",
+      );
+    }
+    const submitted = await response.json();
+    let data = submitted;
+    if (response.status === 202) {
+      if (!submitted || !/^[a-f0-9]{32}$/.test(submitted.job_id))
+        throw new Error("Сервис вернул некорректный номер проверки.");
+      while (true) {
+        if (
+          token !== generation ||
+          pendingRequest !== controller ||
+          controller.signal.aborted
+        )
+          return;
+        const status = await fetch(`/api/jobs/${submitted.job_id}`, {
+          signal: controller.signal,
+        });
+        const job = await status.json();
+        if (
+          token !== generation ||
+          pendingRequest !== controller ||
+          controller.signal.aborted
+        )
+          return;
+        if (!status.ok)
+          throw new Error(
+            typeof job?.detail === "string"
+              ? job.detail
+              : "Не удалось получить статус проверки.",
+          );
+        if (job?.status === "error")
+          throw new Error(
+            typeof job.error === "string"
+              ? job.error
+              : "Не удалось выполнить проверку.",
+          );
+        if (job?.status === "done") {
+          data = job.result;
+          break;
+        }
+        if (job?.status === "pending") {
+          $("analyzing-label").textContent =
+            Number.isInteger(job.queue_position) && job.queue_position > 0
+              ? `Позиция в очереди: ${job.queue_position}`
+              : "Ожидаем в очереди…";
+        } else if (job?.status === "running") {
+          $("analyzing-label").textContent = "Проверяем фотографию";
+        } else throw new Error("Неизвестный статус проверки.");
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+    if (token !== generation || pendingRequest !== controller) return;
+    if (
+      !data ||
+      typeof data.manipulated !== "boolean" ||
+      !Number.isFinite(data.area_fraction) ||
+      data.area_fraction < 0 ||
+      data.area_fraction > 1 ||
+      !Number.isFinite(data.inference_ms) ||
+      !Number.isInteger(data.width) ||
+      !Number.isInteger(data.height) ||
+      data.width < 1 ||
+      data.height < 1 ||
+      data.width * data.height > MAX_PIXELS ||
+      !data.mask_base64
+    )
+      throw new Error("Сервис вернул неполный результат.");
+    const [mask, normalized] = await Promise.all([
+      loadImage("data:image/png;base64," + data.mask_base64),
+      data.original_base64
+        ? loadImage("data:image/png;base64," + data.original_base64)
+        : Promise.resolve(viewer.image),
+    ]);
+    if (token !== generation || pendingRequest !== controller) return;
+    if (
+      normalized.naturalWidth !== data.width ||
+      normalized.naturalHeight !== data.height
+    )
+      throw new Error("Размер изображения и результата не совпадает.");
+    viewer.setImage(normalized);
+    viewer.setMask(mask, data.roi);
+    result = data;
+    completedAt = new Date();
+    renderResult(data);
+  } catch (error) {
+    if (
+      token === generation &&
+      pendingRequest === controller &&
+      (!controller.signal.aborted || timedOut)
+    ) {
+      showError(
+        timedOut
+          ? "Проверка заняла слишком много времени. Повторите её."
+          : error instanceof TypeError
+            ? "Нет соединения с сервисом. Попробуйте ещё раз."
+            : error.message,
+      );
+    }
+  } finally {
+    clearTimeout(timer);
+    if (token === generation && pendingRequest === controller) {
+      pendingRequest = null;
+      busy = false;
+      updateControls();
+    }
+  }
+}
+async function downloadReport() {
+  if (!result || busy) return;
+  const reportGeneration = generation;
+  const reportName = file.name;
+  const button = $("download-report");
+  button.disabled = true;
+  try {
+    const settings = {
+      mask_color: viewer.color,
+      opacity: viewer.opacity,
+      style: viewer.style,
+      roi_shown_in_report: false,
+    };
+    const pdf = await window.NonSlopPDF.create(
+      result,
+      reportName,
+      viewer.exportImage(false),
+      viewer.exportImage(true),
+      completedAt.toLocaleString("ru-RU"),
+      settings,
+    );
+    if (reportGeneration !== generation) return;
+    const url = URL.createObjectURL(pdf);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = reportName.replace(/\.[^.]+$/, "") + "-nonslop-report.pdf";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch {
+    showError(
+      "Не удалось подготовить отчёт. PNG-маску можно скачать отдельно.",
+    );
+  } finally {
+    button.disabled = !result || busy;
+  }
+}
+$("choose-file").addEventListener("click", () => input.click());
+$("clear-file").addEventListener("click", clearFile);
+$("retry").addEventListener("click", analyzeImage);
+input.addEventListener("change", () => {
+  selectFile(input.files[0]);
+  input.value = "";
 });
-input.addEventListener("change", () => { selectFile(input.files[0]); input.value = ""; });
 dropzone.addEventListener("dragover", (event) => {
   event.preventDefault();
   if (!busy && !reading) dropzone.classList.add("dragging");
 });
 dropzone.addEventListener("dragleave", (event) => {
-  if (!dropzone.contains(event.relatedTarget)) dropzone.classList.remove("dragging");
+  if (!dropzone.contains(event.relatedTarget))
+    dropzone.classList.remove("dragging");
 });
 dropzone.addEventListener("drop", (event) => {
   event.preventDefault();
   dropzone.classList.remove("dragging");
   if (busy || reading) return;
-  if (event.dataTransfer.files.length !== 1) return showError("Выберите одно изображение.");
+  if (event.dataTransfer.files.length !== 1)
+    return showError("Выберите одно изображение.");
   selectFile(event.dataTransfer.files[0]);
 });
 window.addEventListener("dragover", (event) => event.preventDefault());
 window.addEventListener("drop", (event) => event.preventDefault());
-viewButtons.forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
-
-async function analyzeImage() {
-  if (!file || busy || reading) return;
-  showError();
-  result = null;
-  busy = true;
-  const controller = new AbortController();
-  pendingRequest = controller;
-  $("results").hidden = true;
-  setProbabilityTooltip(false);
-  $("analyzing-label").textContent = "Загружаем изображение...";
-  $("analyzing-state").hidden = false;
-  $("image-stage").setAttribute("aria-busy", "true");
-  setView("original");
-  updateButtons();
-  const form = new FormData();
-  form.append("file", file);
-  try {
-    const response = await fetch("/api/analyze", { method: "POST", body: form, signal: controller.signal });
-    if (controller.signal.aborted || pendingRequest !== controller) return;
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(typeof error.detail === "string" ? error.detail : "Не удалось выполнить анализ. Загрузите файл ещё раз.");
-    }
-    const submission = await response.json().catch(() => ({}));
-    if (controller.signal.aborted || pendingRequest !== controller) return;
-    if (!submission || typeof submission.job_id !== "string" || !submission.job_id) throw new Error("Не удалось создать проверку. Загрузите файл ещё раз.");
-    let data;
-    while (!controller.signal.aborted && pendingRequest === controller) {
-      const statusResponse = await fetch(`/api/jobs/${encodeURIComponent(submission.job_id)}`, { signal: controller.signal });
-      if (controller.signal.aborted || pendingRequest !== controller) return;
-      const job = await statusResponse.json().catch(() => ({}));
-      if (controller.signal.aborted || pendingRequest !== controller) return;
-      if (!statusResponse.ok) throw new Error(typeof job?.detail === "string" ? job.detail : "Не удалось получить статус проверки. Загрузите файл ещё раз.");
-      if (job?.status === "error") throw new Error(typeof job.error === "string" ? job.error : "Не удалось выполнить анализ. Загрузите файл ещё раз.");
-      if (job?.status === "done") {
-        data = job.result;
-        break;
-      }
-      if (job?.status === "pending") {
-        $("analyzing-label").textContent = Number.isInteger(job.queue_position) && job.queue_position > 0
-          ? `Позиция в очереди: ${job.queue_position}` : "Ожидаем в очереди...";
-      } else if (job?.status === "running") {
-        $("analyzing-label").textContent = "Проверяем изображение...";
-      } else {
-        throw new Error("Не удалось получить статус проверки. Загрузите файл ещё раз.");
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-    if (controller.signal.aborted || pendingRequest !== controller) return;
-    if (!data || typeof data.manipulated !== "boolean" || !Number.isFinite(data.area_fraction) || data.area_fraction < 0 || data.area_fraction > 1 || !Number.isFinite(data.inference_ms) || !data.mask_base64 || !data.overlay_base64) throw new Error("Неполный результат. Загрузите файл ещё раз.");
-    result = data;
-    if (data.original_base64) original.src = `data:image/png;base64,${data.original_base64}`;
-    $("result-title").textContent = data.manipulated ? "Найдены ИИ-изменения" : "ИИ-изменения не найдены";
-    $("results").classList.toggle("clean", !data.manipulated);
-    const editSource = data.edit_source?.label;
-    var editSourceText = "";
-    switch (editSource) {
-      case "ps":
-        editSourceText = "Вероятно, изображение было изменено в Photoshop или аналогичной программе";
-        break;
-      case "flux1dev":
-        editSourceText = "Вероятно, изображение было сгенерировано с помощью ИИ-инструментов";
-        break;
-      case "flux1filldev":
-        editSourceText = "Вероятно, исходное изображение было изменено с помощью ИИ-инструментов";
-        break;
-      case "non-ai":
-        editSourceText = data.manipulated ? "Тип изменений определить не удалось" : "Вероятно, изображение не было изменено с помощью ИИ-инструментов";
-        break;
-      default:
-        editSourceText = "Не удалось определить источник изменений";
-    }
-    $("edit-source").textContent = editSourceText;
-    $("edit-source").hidden = !$("edit-source").textContent;
-    const probabilities = data.edit_source?.probabilities;
-    const classes = ["ps", "flux1dev", "flux1filldev", "non-ai"];
-    const hasProbabilities = !data.edit_source?.empty_view
-      && classes.every((label) => Number.isFinite(probabilities?.[label])
-        && probabilities[label] >= 0 && probabilities[label] <= 1)
-      && Math.abs(classes.reduce((sum, label) => sum + probabilities[label], 0) - 1) < 0.00001;
-    $("class-probabilities").hidden = !hasProbabilities;
-    $("probabilities-unavailable").hidden = data.edit_source?.empty_view !== true;
-    probabilityInfo.hidden = !hasProbabilities && data.edit_source?.empty_view !== true;
-    if (hasProbabilities) {
-      classes.forEach((label) => {
-        $("probability-" + label).textContent = `${(probabilities[label] * 100).toLocaleString("ru-RU", {
-          minimumFractionDigits: 1, maximumFractionDigits: 1 })} %`;
-      });
-    }
-    const percent = data.area_fraction * 100;
-    $("area-value").textContent = percent > 0 && percent < 0.1 ? "< 0,1 %" : `${percent.toLocaleString("ru-RU", { maximumFractionDigits: 1 })} %`;
-    $("time-value").textContent = `· ${Math.round(data.inference_ms).toLocaleString("ru-RU")} мс`;
-    $("download-mask").href = `data:image/png;base64,${data.mask_base64}`;
-    $("download-mask").download = `${file.name.replace(/\.[^.]+$/, "")}-nonslop-mask.png`;
-    $("dimensions").textContent = `${data.width} × ${data.height} px`;
-    $("results").hidden = false;
+document
+  .querySelectorAll("[data-view]")
+  .forEach((button) =>
+    button.addEventListener("click", () => setView(button.dataset.view)),
+  );
+$("zoom-in").addEventListener("click", () => viewer.zoom(1.25));
+$("zoom-out").addEventListener("click", () => viewer.zoom(0.8));
+$("fit-image").addEventListener("click", () => viewer.fit());
+$("focus-findings").addEventListener("click", () => {
+  if (result) {
     setView("overlay");
-  } catch (error) {
-    if (!controller.signal.aborted && pendingRequest === controller) showError(error instanceof TypeError ? "Нет соединения с сервисом. Загрузите изображение ещё раз." : error.message);
-  } finally {
-    if (!controller.signal.aborted && pendingRequest === controller) {
-      pendingRequest = null;
-      busy = false;
-      $("analyzing-state").hidden = true;
-      $("image-stage").setAttribute("aria-busy", "false");
-      updateButtons();
-    }
+    viewer.focus(result.findings_bounds);
   }
-}
-
+});
+$("roi-legend").addEventListener("click", () => {
+  viewer.showROI = !viewer.showROI;
+  setView(viewer.view);
+});
+$("mask-color").addEventListener("change", () => {
+  viewer.color = $("mask-color").value;
+  document.documentElement.style.setProperty("--mask", viewer.color);
+  viewer.tint();
+  viewer.draw();
+});
+$("mask-style").addEventListener("change", () => {
+  viewer.style = $("mask-style").value;
+  viewer.draw();
+});
+$("mask-opacity").addEventListener("input", () => {
+  viewer.opacity = Number($("mask-opacity").value) / 100;
+  $("opacity-value").textContent = $("mask-opacity").value + "%";
+  viewer.draw();
+});
+$("download-report").addEventListener("click", downloadReport);
+document.querySelectorAll("[data-example]").forEach((button) =>
+  button.addEventListener("click", async () => {
+    if (busy || reading) return;
+    showError();
+    reading = true;
+    updateControls();
+    try {
+      const response = await fetch("/examples/" + button.dataset.example);
+      if (!response.ok) throw new Error();
+      const blob = await response.blob();
+      reading = false;
+      await selectFile(
+        new File([blob], button.dataset.example, { type: "image/jpeg" }),
+      );
+    } catch {
+      showError("Не удалось открыть пример. Загрузите свою фотографию.");
+    } finally {
+      reading = false;
+      updateControls();
+    }
+  }),
+);
+updateControls();

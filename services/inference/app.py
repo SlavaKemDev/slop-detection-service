@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
 
+import cv2
 import numpy as np
 from fastapi import FastAPI, HTTPException, UploadFile
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -21,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from services.common.http import MAX_UPLOAD, UploadLimit
 
-MAX_PIXELS = 16_000_000
+MAX_PIXELS = 24_000_000
 QUEUE_SIZE = 100
 RESULT_TTL = 300
 CLEANUP_INTERVAL = 1
@@ -44,7 +45,7 @@ def decode_image(data: bytes) -> Image.Image:
                     raise HTTPException(415, "Загрузите статичное изображение без анимации.")
                 return ImageOps.exif_transpose(image).convert("RGB")
     except (Image.DecompressionBombError, Image.DecompressionBombWarning):
-        raise HTTPException(413, "Изображение должно содержать не более 16 мегапикселей.")
+        raise HTTPException(413, f"Изображение должно содержать не более {round(MAX_PIXELS / 1_000_000)} мегапикселей.")
     except (UnidentifiedImageError, OSError, ValueError):
         raise HTTPException(422, "Не удалось прочитать изображение. Загрузите корректный JPEG, PNG или WebP.")
 
@@ -55,11 +56,33 @@ def png_base64(image: Image.Image) -> str:
         return base64.b64encode(stream.getvalue()).decode("ascii")
 
 
+def mask_regions(selected: np.ndarray) -> dict:
+    """Navigation metadata only: preserve every predicted pixel in the actual mask."""
+    count, _, stats, _ = cv2.connectedComponentsWithStats(selected.astype(np.uint8), connectivity=8)
+    components = stats[1:]
+    regions = []
+    for index in np.argsort(-components[:, cv2.CC_STAT_AREA], kind="stable")[:50]:
+        x, y, width, height, pixels = map(int, components[index])
+        regions.append(dict(x=x, y=y, width=width, height=height, pixels=pixels))
+    ys, xs = np.nonzero(selected)
+    bounds = (dict(x=int(xs.min()), y=int(ys.min()), width=int(xs.max()-xs.min()+1),
+                   height=int(ys.max()-ys.min()+1)) if xs.size else None)
+    return dict(regions=regions, region_count=count-1, findings_bounds=bounds,
+                regions_truncated=count-1 > len(regions))
+
+
 def prediction_result(image, prediction, detector) -> dict:
     mask = prediction.mask
     selected = mask != 0
     area_fraction = float(selected.mean())
-    manipulated = bool(selected.any()) and (prediction.edit_source or {}).get("label") != "non-ai"
+    # Localization and optional attribution answer different questions. The classifier
+    # must never hide the mask, especially when it received no usable B-ROI pixels.
+    manipulated = bool(selected.any())
+    attribution = prediction.edit_source or {}
+    attribution_status = ("unavailable" if not attribution or attribution.get("empty_view")
+                          else "disagrees" if manipulated and attribution.get("label") == "non-ai"
+                          else "estimated" if attribution.get("label") in {"ps", "flux1dev", "flux1filldev", "non-ai"}
+                          else "unavailable")
     overlay = np.array(image)
     overlay[selected] = np.round(overlay[selected] * 0.5 + np.array([59, 130, 246]) * 0.5).astype(np.uint8)
     return {
@@ -71,6 +94,10 @@ def prediction_result(image, prediction, detector) -> dict:
         "device": detector.device,
         "model": detector.model_name,
         "edit_source": prediction.edit_source,
+        "attribution_status": attribution_status,
+        "edit_source_model": getattr(detector, "edit_source_model_name", None),
+        "checkpoint_sha256": getattr(detector, "checkpoint_sha256", None),
+        **mask_regions(selected),
         "roi": dict(zip(("x", "y", "width", "height"), prediction.roi)) if prediction.roi is not None else None,
         "mask_base64": png_base64(Image.fromarray(mask)),
         "overlay_base64": png_base64(Image.fromarray(overlay)),
