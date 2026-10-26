@@ -7,6 +7,18 @@ const N = require("../frontend/viewer.js");
 const html = readFileSync(join(__dirname, "../frontend/index.html"), "utf8");
 const script = readFileSync(join(__dirname, "../frontend/app.js"), "utf8");
 const tick = () => new Promise(setImmediate);
+
+test("all three demo buttons point to bundled JPEGs", () => {
+  const examples = [...html.matchAll(/data-example="([^"]+)"/g)].map(
+    (match) => match[1],
+  );
+  assert.deepEqual(examples, ["clean.jpg", "edited.jpg", "multiple.jpg"]);
+  for (const name of examples) {
+    const bytes = readFileSync(join(__dirname, "../frontend/examples", name));
+    assert.equal(bytes[0], 255);
+    assert.equal(bytes[1], 216);
+  }
+});
 test("server explanation is visible, safe as text, and cleared with file", async () => {
   const ui = page();
   await ui.select(image("explain.png"));
