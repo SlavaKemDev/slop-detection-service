@@ -10,7 +10,7 @@ import re
 
 import httpx
 from aiogram import Bot, Dispatcher, F, Router
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from aiogram.filters import Command
 from aiogram.types import (
     BotCommand, BufferedInputFile, InlineQueryResultArticle, InputMediaPhoto,
@@ -22,6 +22,7 @@ from services.common.limits import MAX_UPLOAD
 
 CHECK_TIMEOUT = 180
 POLL_INTERVAL = 1
+PROGRESS_INTERVAL = 3
 SOURCE_NAMES = {
     "ps": "Photoshop или аналогичный редактор",
     "flux1dev": "Генерация ИИ",
@@ -48,7 +49,7 @@ class UploadBuffer(io.BytesIO):
         return super().write(data)
 
 
-async def download_image(message: Message, bot: Bot) -> bytes:
+async def download_image(message: Message, bot: Bot) -> tuple[bytes, bool]:
     source = message if message.photo or message.document else message.reply_to_message
     if source is None:
         raise CheckError(USAGE)
@@ -67,7 +68,7 @@ async def download_image(message: Message, bot: Bot) -> bytes:
         data = buffer.getvalue()
     if not data:
         raise CheckError("Изображение пустое. Отправьте файл повторно.")
-    return data
+    return data, bool(source.has_media_spoiler)
 
 
 def api_payload(response: httpx.Response) -> dict:
@@ -80,7 +81,7 @@ def api_payload(response: httpx.Response) -> dict:
     return payload
 
 
-async def analyze(api: httpx.AsyncClient, data: bytes, caller: str) -> dict:
+async def analyze(api: httpx.AsyncClient, data: bytes, caller: str, bot: Bot, target: dict) -> dict:
     async with asyncio.timeout(CHECK_TIMEOUT):
         submission = api_payload(await api.post(
             "/api/analyze", files={"file": ("image", data, "application/octet-stream")},
@@ -88,15 +89,39 @@ async def analyze(api: httpx.AsyncClient, data: bytes, caller: str) -> dict:
         job_id = submission.get("job_id")
         if not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id):
             raise ValueError("Invalid job ID")
+        loop = asyncio.get_running_loop()
+        last_progress = "Проверяю изображение..."
+        next_progress_at = 0
         while True:
             job = api_payload(await api.get(f"/api/jobs/{job_id}"))
-            if job.get("status") == "done":
+            status = job.get("status")
+            if status == "done":
                 return job["result"]
-            if job.get("status") == "error":
+            if status == "error":
                 error = job.get("error")
                 raise CheckError(error[:1000] if isinstance(error, str) else "Не удалось выполнить проверку.")
-            if job.get("status") not in {"pending", "running"}:
+            if status not in {"pending", "running"}:
                 raise ValueError("Invalid job status")
+            progress = "Проверяю изображение..."
+            if status == "pending":
+                position = job.get("queue_ahead")
+                if type(position) is int and position >= 0:
+                    progress = f"В очереди. Перед вами запросов: {position}."
+                else:
+                    position = job.get("queue_position")
+                    progress = (f"Позиция в очереди: {position}." if type(position) is int and position > 0
+                                else "В очереди...")
+            if progress != last_progress and loop.time() >= next_progress_at:
+                delay = PROGRESS_INTERVAL
+                try:
+                    await bot.edit_message_text(text=progress, request_timeout=3, **target)
+                except TelegramRetryAfter as error:
+                    delay = max(delay, error.retry_after)
+                except (TelegramAPIError, ClientError, TimeoutError) as error:
+                    log.warning("Cannot update check progress: %s", type(error).__name__)
+                else:
+                    last_progress = progress
+                next_progress_at = loop.time() + delay
             await asyncio.sleep(POLL_INTERVAL)
 
 
@@ -192,8 +217,8 @@ async def check(message: Message, bot: Bot, api: httpx.AsyncClient):
     text = None
     report = None
     try:
-        data = await download_image(message, bot)
-        result = await analyze(api, data, caller)
+        data, has_spoiler = await download_image(message, bot)
+        result = await analyze(api, data, caller, bot, target)
         markdown = format_result(result)
         media = None
         if not message.guest_query_id:
@@ -201,7 +226,10 @@ async def check(message: Message, bot: Bot, api: httpx.AsyncClient):
             if not preview or len(preview) > 10_000_000:
                 raise ValueError("Invalid preview size")
             title, details = markdown.split("\n\n", 1)
-            markdown = f"{title}\n\n![Маска изменений и ROI](tg://photo?id=preview)\n\n{details}"
+            # Rich-message uploads ignore InputMediaPhoto.has_spoiler; set it on the image block.
+            preview_markup = ('<img src="tg://photo?id=preview" tg-spoiler/>' if has_spoiler
+                              else "![Маска изменений и ROI](tg://photo?id=preview)")
+            markdown = f"{title}\n\n{preview_markup}\n\n{details}"
             media = [InputRichMessageMedia(
                 id="preview", media=InputMediaPhoto(
                     media=BufferedInputFile(preview, filename="preview.png")))]
@@ -217,8 +245,12 @@ async def check(message: Message, bot: Bot, api: httpx.AsyncClient):
     except (KeyError, TypeError, ValueError, AttributeError):
         text = "Сервис проверки вернул некорректный результат. Попробуйте позже."
     try:
-        await bot.edit_message_text(text=text, rich_message=report, **target)
-    except TelegramAPIError as error:
+        try:
+            await bot.edit_message_text(text=text, rich_message=report, **target)
+        except TelegramRetryAfter as error:
+            await asyncio.sleep(error.retry_after)
+            await bot.edit_message_text(text=text, rich_message=report, **target)
+    except (TelegramAPIError, ClientError, TimeoutError) as error:
         # Telegram exceptions may include token-bearing download URLs; never log their text.
         log.warning("Cannot update check response: %s", type(error).__name__)
 

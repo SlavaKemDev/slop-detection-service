@@ -403,12 +403,16 @@ async def get_job(job_id: str):
     if job is None:
         raise HTTPException(404, "Задание не найдено.")
 
-    response = {"job_id": job_id, "status": job["status"], "queue_position": None}
+    response = {"job_id": job_id, "status": job["status"], "queue_position": None, "queue_ahead": None}
 
     if job["status"] == "pending":
         response["queue_position"] = job["ticket"] - app.state.dequeued_count
+        response["queue_ahead"] = sum(
+            other["ticket"] < job["ticket"] for other in app.state.jobs.values()
+            if other["status"] in {"pending", "running"})
     elif job["status"] == "running":
         response["queue_position"] = 0
+        response["queue_ahead"] = 0
     elif job["status"] == "done":
         try:
             payload = await run_in_threadpool(job["result_path"].read_text, encoding="utf-8")

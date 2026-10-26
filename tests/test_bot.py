@@ -8,7 +8,7 @@ import httpx
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import File, Message, SentGuestMessage, Update, User
 
 from services.bot import app as bot_app
@@ -25,6 +25,7 @@ PREVIEW_BASE64 = (
 )
 PREVIEW_PNG = base64.b64decode(PREVIEW_BASE64)
 PREVIEW_MARKDOWN = "![Маска изменений и ROI](tg://photo?id=preview)"
+SPOILER_PREVIEW_MARKUP = '<img src="tg://photo?id=preview" tg-spoiler/>'
 RESULT = {
     "manipulated": True,
     "area_fraction": 0.125,
@@ -37,7 +38,7 @@ JOB_ID = "a" * 32
 
 class TelegramSession(BaseSession):
     def __init__(self, *, file_size=None, chunks=(b"image-bytes",), stream_error=None,
-                 file_error=False, edit_error=False, username="NonSlopBot"):
+                 file_error=False, edit_error=False, username="NonSlopBot", edit_error_once=None):
         super().__init__()
         self.calls = []
         self.downloads = []
@@ -47,6 +48,7 @@ class TelegramSession(BaseSession):
         self.file_error = file_error
         self.edit_error = edit_error
         self.username = username
+        self.edit_error_once = edit_error_once
 
     async def close(self):
         pass
@@ -65,6 +67,14 @@ class TelegramSession(BaseSession):
         if method.__api_method__ == "sendMessage":
             return Message(message_id=77, date=0, chat={"id": method.chat_id, "type": "supergroup"})
         if method.__api_method__ == "editMessageText":
+            if self.edit_error_once:
+                error, self.edit_error_once = self.edit_error_once, None
+                if error == "retry_after":
+                    raise TelegramRetryAfter(method, "private progress URL", retry_after=5)
+                if error == "timeout":
+                    raise TimeoutError("private progress URL")
+                raise (TelegramBadRequest(method, "private progress URL") if error == "telegram"
+                       else aiohttp.ClientError("private progress URL"))
             if self.edit_error:
                 raise TelegramBadRequest(method, "Cannot edit private download URL")
             return True
@@ -113,6 +123,7 @@ def dispatcher():
 @pytest.fixture
 def dispatch(dispatcher, monkeypatch):
     monkeypatch.setattr(bot_app, "POLL_INTERVAL", 0)
+    monkeypatch.setattr(bot_app, "PROGRESS_INTERVAL", 0)
 
     def run(update, *, session=None, respond=None):
         session = session or TelegramSession()
@@ -165,6 +176,7 @@ def test_reply_photo_is_analyzed_and_response_edited(dispatch, guest, text, chat
     assert len(edits) == 1
     assert edits[0].text is None
     report = edits[0].rich_message
+    assert "tg-spoiler" not in report.markdown
     assert report.markdown.replace(f"\n\n{PREVIEW_MARKDOWN}", "", 1) == bot_app.format_result(RESULT)
     if guest:
         assert report.markdown == bot_app.format_result(RESULT)
@@ -190,15 +202,18 @@ def test_reply_photo_is_analyzed_and_response_edited(dispatch, guest, text, chat
         assert edits[0].inline_message_id is None
 
 
-def test_preview_is_uploaded_as_multipart_media_in_the_same_report(dispatch):
-    session, _ = dispatch(make_update())
+@pytest.mark.parametrize("spoiler", [False, True])
+def test_preview_is_uploaded_as_multipart_media_in_the_same_report(dispatch, spoiler):
+    session, _ = dispatch(make_update(source={**PHOTO, "has_media_spoiler": spoiler}))
     edit = methods(session, "editMessageText")[0]
     bot = Bot(token="123:offline-test-token", session=session)
     files = {}
 
     report = json.loads(session.prepare_value(edit.rich_message, bot=bot, files=files))
 
-    assert PREVIEW_MARKDOWN in report["markdown"]
+    markup = SPOILER_PREVIEW_MARKUP if spoiler else PREVIEW_MARKDOWN
+    assert markup in report["markdown"]
+    assert (PREVIEW_MARKDOWN in report["markdown"]) is not spoiler
     assert len(report["media"]) == 1 and report["media"][0]["id"] == "preview"
     media = report["media"][0]["media"]
     assert media["type"] == "photo" and media["media"].startswith("attach://")
@@ -207,6 +222,37 @@ def test_preview_is_uploaded_as_multipart_media_in_the_same_report(dispatch):
     assert upload.filename == "preview.png" and upload.data == PREVIEW_PNG
     assert [call.__api_method__ for call in session.calls if call.__api_method__ != "getMe"] == [
         "sendMessage", "getFile", "editMessageText"]
+
+
+@pytest.mark.parametrize("attachment,source,text,chat_type,spoiler", [
+    (None, {**PHOTO, "has_media_spoiler": True}, "/check", "supergroup", True),
+    ({**PHOTO, "has_media_spoiler": True}, None, "/check", "supergroup", True),
+    ({**PHOTO, "has_media_spoiler": True}, None, "", "private", True),
+    (DOCUMENT, {**PHOTO, "has_media_spoiler": True}, "/check", "supergroup", False),
+    ({**PHOTO, "has_media_spoiler": True}, DOCUMENT, "/check", "supergroup", True),
+    (PHOTO, {**PHOTO, "has_media_spoiler": True}, "/check", "supergroup", False),
+])
+def test_rich_preview_preserves_only_the_selected_attachment_spoiler(
+        dispatch, attachment, source, text, chat_type, spoiler):
+    session, requests = dispatch(make_update(attachment=attachment, source=source, text=text,
+                                            chat_type=chat_type,
+                                            chat_id=456 if chat_type == "private" else -10001))
+    report = methods(session, "editMessageText")[0].rich_message
+    markup = SPOILER_PREVIEW_MARKUP if spoiler else PREVIEW_MARKDOWN
+
+    assert [request.method for request in requests] == ["POST", "GET"]
+    assert report.markdown.replace(f"\n\n{markup}", "", 1) == bot_app.format_result(RESULT)
+    assert (PREVIEW_MARKDOWN in report.markdown) is not spoiler
+    assert ("tg-spoiler" in report.markdown) is spoiler
+    assert report.media[0].media.media.data == PREVIEW_PNG
+
+
+def test_guest_spoiler_report_remains_text_only(dispatch):
+    session, _ = dispatch(make_update(guest=True, source={**PHOTO, "has_media_spoiler": True}))
+    report = methods(session, "editMessageText")[0].rich_message
+
+    assert report.media is None and report.markdown == bot_app.format_result(RESULT)
+    assert "tg://photo" not in report.markdown
 
 
 @pytest.mark.parametrize("case", ["missing", "invalid", "empty", "null", "oversized"])
@@ -445,17 +491,182 @@ def test_empty_download_is_rejected(dispatch):
     assert methods(session, "editMessageText")[0].rich_message is None
 
 
-def test_pending_and_running_jobs_are_polled_until_done(dispatch):
-    states = iter(["pending", "running", "done"])
+@pytest.mark.parametrize("guest", [False, True])
+def test_queue_progress_updates_the_same_response_without_repeating_unchanged_state(dispatch, guest):
+    states = iter([
+        {"status": "pending", "queue_ahead": 3},
+        {"status": "pending", "queue_ahead": 3},
+        {"status": "pending", "queue_ahead": 1},
+        {"status": "pending", "queue_ahead": 1},
+        {"status": "running"}, {"status": "running"},
+        {"status": "done", "result": RESULT},
+    ])
 
     def respond(request):
         if request.method == "POST":
             return httpx.Response(202, json={"job_id": JOB_ID})
-        return httpx.Response(200, json={"status": next(states), "result": RESULT})
+        return httpx.Response(200, json=next(states))
+
+    session, requests = dispatch(make_update(guest=guest), respond=respond)
+
+    assert [request.method for request in requests] == ["POST"] + ["GET"] * 7
+    edits = methods(session, "editMessageText")
+    assert [edit.text for edit in edits] == [
+        "В очереди. Перед вами запросов: 3.", "В очереди. Перед вами запросов: 1.",
+        "Проверяю изображение...", None,
+    ]
+    assert all(edit.rich_message is None for edit in edits[:-1])
+    assert "Вероятная ИИ-генерация" in edits[-1].rich_message.markdown
+    assert len(methods(session, "sendMessage")) == int(not guest)
+    assert len(methods(session, "answerGuestQuery")) == int(guest)
+    for edit in edits:
+        if guest:
+            assert edit.inline_message_id == "guest-result"
+            assert edit.chat_id is None and edit.message_id is None
+        else:
+            assert edit.chat_id == -10001 and edit.message_id == 77
+            assert edit.inline_message_id is None
+
+
+def test_already_running_job_keeps_initial_progress_until_final_report(dispatch):
+    states = iter([{"status": "running"}, {"status": "running"}, {"status": "done", "result": RESULT}])
+
+    def respond(request):
+        if request.method == "POST":
+            return httpx.Response(202, json={"job_id": JOB_ID})
+        return httpx.Response(200, json=next(states))
 
     session, requests = dispatch(make_update(), respond=respond)
+
     assert [request.method for request in requests] == ["POST", "GET", "GET", "GET"]
-    assert "Вероятная ИИ-генерация" in methods(session, "editMessageText")[0].rich_message.markdown
+    edits = methods(session, "editMessageText")
+    assert len(edits) == 1 and edits[0].rich_message is not None
+
+
+@pytest.mark.parametrize("queue_fields,expected", [
+    ({}, "В очереди..."),
+    ({"queue_position": None}, "В очереди..."),
+    ({"queue_position": True}, "В очереди..."),
+    ({"queue_position": -1}, "В очереди..."),
+    ({"queue_position": 0}, "В очереди..."),
+    ({"queue_position": 1.5}, "В очереди..."),
+    ({"queue_position": "2"}, "В очереди..."),
+    ({"queue_ahead": 0, "queue_position": 2}, "В очереди. Перед вами запросов: 0."),
+    ({"queue_ahead": True, "queue_position": 4}, "Позиция в очереди: 4."),
+    ({"queue_ahead": -1, "queue_position": 3}, "Позиция в очереди: 3."),
+    ({"queue_position": 1}, "Позиция в очереди: 1."),
+])
+def test_queue_fields_use_valid_ahead_count_then_legacy_rank_then_generic_progress(dispatch, queue_fields, expected):
+    states = iter([{"status": "pending", **queue_fields}, {"status": "done", "result": RESULT}])
+
+    def respond(request):
+        if request.method == "POST":
+            return httpx.Response(202, json={"job_id": JOB_ID})
+        return httpx.Response(200, json=next(states))
+
+    session, _ = dispatch(make_update(), respond=respond)
+    edits = methods(session, "editMessageText")
+
+    assert [edit.text for edit in edits] == [expected, None]
+    assert edits[-1].rich_message is not None
+
+
+@pytest.mark.parametrize("error,guest,outcome", [
+    ("telegram", False, "done"), ("client", True, "done"),
+    ("telegram", True, "error"), ("client", False, "error"),
+    ("timeout", False, "done"),
+])
+def test_failed_progress_edit_does_not_abort_analysis_or_final_response(dispatch, caplog, error, guest, outcome):
+    states = iter([{"status": "pending", "queue_ahead": 2},
+                   {"status": "pending", "queue_ahead": 2},
+                   {"status": outcome, "result": RESULT, "error": "Не удалось выполнить проверку."}])
+
+    def respond(request):
+        if request.method == "POST":
+            return httpx.Response(202, json={"job_id": JOB_ID})
+        return httpx.Response(200, json=next(states))
+
+    session, requests = dispatch(make_update(guest=guest), respond=respond,
+                                 session=TelegramSession(edit_error_once=error))
+    edits = methods(session, "editMessageText")
+
+    assert [request.method for request in requests] == ["POST", "GET", "GET", "GET"]
+    assert len(edits) == 3
+    assert [edit.text for edit in edits[:2]] == ["В очереди. Перед вами запросов: 2."] * 2
+    if outcome == "done":
+        assert edits[-1].text is None and edits[-1].rich_message is not None
+    else:
+        assert edits[-1].text == "Не удалось выполнить проверку." and edits[-1].rich_message is None
+    assert "private progress URL" not in caplog.text
+
+
+@pytest.mark.parametrize("retry_after", [False, True])
+def test_progress_cooldown_suppresses_edits_without_delaying_polling_or_final_report(
+        dispatch, monkeypatch, retry_after):
+    if not retry_after:
+        monkeypatch.setattr(bot_app, "PROGRESS_INTERVAL", 3600)
+    states = iter([
+        {"status": "pending", "queue_ahead": 4},
+        {"status": "pending", "queue_ahead": 3},
+        {"status": "running"}, {"status": "done", "result": RESULT},
+    ])
+
+    def respond(request):
+        if request.method == "POST":
+            return httpx.Response(202, json={"job_id": JOB_ID})
+        return httpx.Response(200, json=next(states))
+
+    session, requests = dispatch(make_update(), respond=respond,
+                                 session=TelegramSession(edit_error_once="retry_after" if retry_after else None))
+    edits = methods(session, "editMessageText")
+
+    assert [request.method for request in requests] == ["POST", "GET", "GET", "GET", "GET"]
+    assert len(edits) == 2 and edits[0].text == "В очереди. Перед вами запросов: 4."
+    assert edits[-1].text is None and edits[-1].rich_message is not None
+
+
+def test_final_report_retries_telegram_retry_after_once(dispatch, monkeypatch):
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(bot_app.asyncio, "sleep", sleep)
+    session, requests = dispatch(make_update(guest=True),
+                                 session=TelegramSession(edit_error_once="retry_after"))
+    edits = methods(session, "editMessageText")
+
+    assert [request.method for request in requests] == ["POST", "GET"]
+    assert delays == [5]
+    assert len(edits) == 2 and all(edit.rich_message is not None for edit in edits)
+    assert all(edit.inline_message_id == "guest-result" for edit in edits)
+    assert edits[-1].rich_message.markdown == bot_app.format_result(RESULT)
+    assert len(methods(session, "answerGuestQuery")) == 1
+
+
+@pytest.mark.parametrize("guest", [False, True])
+@pytest.mark.parametrize("detail", [
+    "Очередь заполнена. Повторите позже.",
+    "Ваше изображение уже в очереди или обрабатывается. Дождитесь результата.",
+])
+def test_queue_limit_rejection_replaces_initial_progress_once_without_polling_or_retry(dispatch, guest, detail):
+
+    def respond(request):
+        assert request.method == "POST"
+        headers = {"Retry-After": "2"} if detail.startswith("Очередь заполнена") else {}
+        return httpx.Response(429, json={"detail": detail}, headers=headers)
+
+    session, requests = dispatch(make_update(guest=guest), respond=respond)
+    edits = methods(session, "editMessageText")
+
+    assert [request.method for request in requests] == ["POST"]
+    assert len(edits) == 1 and edits[0].text == detail and edits[0].rich_message is None
+    assert len(methods(session, "sendMessage")) == int(not guest)
+    assert len(methods(session, "answerGuestQuery")) == int(guest)
+    if guest:
+        assert edits[0].inline_message_id == "guest-result" and edits[0].chat_id is None
+    else:
+        assert edits[0].chat_id == -10001 and edits[0].message_id == 77
 
 
 @pytest.mark.parametrize("guest,user_id,sender_chat,caller", [
@@ -518,8 +729,8 @@ def test_total_timeout_bounds_a_job_that_never_finishes(dispatch, monkeypatch):
         return httpx.Response(202, json={"job_id": JOB_ID, "status": "pending"})
 
     session, _ = dispatch(make_update(guest=True), respond=respond)
-    assert "слишком много времени" in methods(session, "editMessageText")[0].text
-    assert methods(session, "editMessageText")[0].rich_message is None
+    assert "слишком много времени" in methods(session, "editMessageText")[-1].text
+    assert methods(session, "editMessageText")[-1].rich_message is None
     assert len(methods(session, "answerGuestQuery")) == 1
 
 

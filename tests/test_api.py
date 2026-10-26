@@ -87,6 +87,7 @@ def submit(client, payload=None, filename="image.png", telegram_user=None):
 def test_worker_returns_binary_native_mask_and_overlay(worker_client):
     response = wait_job(worker_client, submit(worker_client))
     assert response.json()["queue_position"] is None
+    assert response.json()["queue_ahead"] is None
     body = response.json()["result"]
     assert body["manipulated"] is True
     assert body["area_fraction"] == 24 / (40 * 24)
@@ -370,6 +371,7 @@ def test_inference_failure_hides_backend_details_and_allows_next_job(monkeypatch
     assert response.json()["status"] == "error"
     assert response.json()["error_status"] == 500
     assert response.json()["queue_position"] is None
+    assert response.json()["queue_ahead"] is None
     assert "error" in response.json() and "private" not in response.text
     monkeypatch.setattr(detector, "predict", Detector().predict)
     assert wait_job(worker_client, submit(worker_client)).json()["status"] == "done"
@@ -449,6 +451,25 @@ def test_telegram_admission_reserves_before_upload_write(monkeypatch, worker_app
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("earlier_status,expected", [
+    (None, 0), ("pending", 1), ("running", 1), ("done", 0), ("error", 0),
+])
+def test_queue_ahead_counts_only_earlier_active_jobs(monkeypatch, earlier_status, expected):
+    ticket = 1 if earlier_status is None else 2
+    jobs = {"current": {"status": "pending", "ticket": ticket},
+            "later": {"status": "pending", "ticket": ticket + 1}}
+    if earlier_status is not None:
+        jobs["earlier"] = {"status": earlier_status, "ticket": 1}
+    monkeypatch.setattr(worker.app.state, "jobs", jobs, raising=False)
+    monkeypatch.setattr(worker.app.state, "dequeued_count",
+                        int(earlier_status not in {None, "pending"}), raising=False)
+
+    response = asyncio.run(worker.get_job("current"))
+
+    assert response["queue_ahead"] == expected
+    assert response["queue_position"] == 1 + int(earlier_status == "pending")
+
+
 def test_queue_limit_includes_running_job_and_processes_in_order(monkeypatch, worker_client):
     monkeypatch.setattr(worker, "QUEUE_SIZE", 3)
     entered, release = threading.Event(), threading.Event()
@@ -487,9 +508,12 @@ def test_queue_limit_includes_running_job_and_processes_in_order(monkeypatch, wo
         second = submit(worker_client, image_bytes(size=(41, 24)))
         third = submit(worker_client, image_bytes(size=(42, 24)))
         assert worker_client.get(f"/jobs/{first}").json()["queue_position"] == 0
+        assert worker_client.get(f"/jobs/{first}").json()["queue_ahead"] == 0
         assert worker_client.get(f"/jobs/{second}").json()["status"] == "pending"
         assert worker_client.get(f"/jobs/{second}").json()["queue_position"] == 1
+        assert worker_client.get(f"/jobs/{second}").json()["queue_ahead"] == 1
         assert worker_client.get(f"/jobs/{third}").json()["queue_position"] == 2
+        assert worker_client.get(f"/jobs/{third}").json()["queue_ahead"] == 2
         rejected = worker_client.post("/analyze", files={"file": ("fourth.png", image_bytes())})
         assert rejected.status_code == 429
         assert rejected.headers["retry-after"] == "2"
@@ -498,14 +522,18 @@ def test_queue_limit_includes_running_job_and_processes_in_order(monkeypatch, wo
         release.set()
         assert second_entered.wait(2)
         assert worker_client.get(f"/jobs/{first}").json()["queue_position"] is None
+        assert worker_client.get(f"/jobs/{first}").json()["queue_ahead"] is None
         assert worker_client.get(f"/jobs/{second}").json()["queue_position"] == 0
+        assert worker_client.get(f"/jobs/{second}").json()["queue_ahead"] == 0
         assert worker_client.get(f"/jobs/{third}").json()["queue_position"] == 1
+        assert worker_client.get(f"/jobs/{third}").json()["queue_ahead"] == 1
     finally:
         release.set()
         second_release.set()
     assert wait_job(worker_client, first).json()["status"] == "done"
     assert wait_job(worker_client, second).json()["status"] == "done"
     assert wait_job(worker_client, third).json()["queue_position"] is None
+    assert worker_client.get(f"/jobs/{third}").json()["queue_ahead"] is None
     assert calls == [40, 41, 42]
 
 
@@ -808,6 +836,7 @@ def test_gateway_forwards_mask_roi_and_edit_source_together(monkeypatch):
             return httpx.Response(202, json={"job_id": "a" * 32})
         assert request.method == "GET" and request.url.path == "/jobs/" + "a" * 32
         return httpx.Response(200, json={"job_id": "a" * 32, "status": "done", "queue_position": None,
+                                        "queue_ahead": None,
                                         "result": expected})
 
     original = httpx.AsyncClient
@@ -822,7 +851,7 @@ def test_gateway_forwards_mask_roi_and_edit_source_together(monkeypatch):
     assert response.headers["content-type"].startswith("application/json")
     assert response.headers["cache-control"] == "no-store"
     assert response.json() == {"job_id": "a" * 32, "status": "done", "queue_position": None,
-                               "result": expected}
+                               "queue_ahead": None, "result": expected}
 
 
 @pytest.mark.parametrize("telegram_user", [None, "user:456", "chat:-10001"])
