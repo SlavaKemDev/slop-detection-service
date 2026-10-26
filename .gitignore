@@ -213,6 +213,7 @@ __marimo__/
 
 # Local model bundle and demo artifacts
 .jobs/
+/output/pdf/
 .DS_Store
 services/inference/model_code/
 services/inference/models/*.pth
