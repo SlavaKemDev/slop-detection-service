@@ -72,7 +72,7 @@ test("copy summary and accessible clipboard-denied fallback", async () => {
   ui.get("copy-result").click();
   await tick();
   assert.ok(ui.copied[0].startsWith("Non Slop:"));
-  assert.equal(ui.get("copy-status").textContent, "Скопировано");
+  assert.equal(ui.get("copy-status").textContent, "");
   ui.clipboard.writeText = async () => {
     throw new Error("denied");
   };

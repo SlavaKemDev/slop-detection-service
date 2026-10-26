@@ -408,31 +408,21 @@
                   </section>
                   <div class="export-actions">
                     <button
-                      id="copy-result"
-                      class="button secondary wide"
-                      type="button"
-                    >
-                      Скопировать результат
-                    </button>
-                    <span
-                      id="copy-status"
-                      class="small muted"
-                      role="status"
-                    ></span>
-                    <textarea
-                      id="copy-fallback"
-                      readonly
-                      hidden
-                      aria-label="Текст результата"
-                    ></textarea>
-                    <button
                       id="download-report"
                       class="button primary wide"
                       type="button"
                       aria-label="Скачать PDF-отчёт"
                     >
-                      PDF-отчёт</button
-                    ><a
+                      PDF-отчёт
+                    </button>
+                    <button
+                      id="copy-result"
+                      class="button secondary wide"
+                      type="button"
+                    >
+                      Скопировать
+                    </button>
+                    <a
                       id="download-mask"
                       class="button secondary wide"
                       download="nonslop-mask.png"
@@ -440,6 +430,17 @@
                       >PNG-маска</a
                     >
                   </div>
+                  <span
+                    id="copy-status"
+                    class="small muted"
+                    role="status"
+                  ></span>
+                  <textarea
+                    id="copy-fallback"
+                    readonly
+                    hidden
+                    aria-label="Текст результата"
+                  ></textarea>
                 </div>
               </aside>
             </div>
@@ -492,7 +493,6 @@
             </button>
           </div>
         </section>
-        <footer>Non Slop · Инструмент проверки локальных изменений</footer>
       </main>
     </div>
   </body>

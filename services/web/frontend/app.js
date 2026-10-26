@@ -670,7 +670,7 @@ $("copy-result").addEventListener("click", async () => {
     token = generation;
   try {
     await navigator.clipboard.writeText(text);
-    if (token === generation) $("copy-status").textContent = "Скопировано";
+    if (token === generation) $("copy-status").textContent = "";
   } catch {
     if (token !== generation) return;
     const fallback = $("copy-fallback");

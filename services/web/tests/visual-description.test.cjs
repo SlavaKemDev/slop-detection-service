@@ -65,8 +65,8 @@ function setup(enabled = true) {
     pending,
     panel: nodes[0],
     button: nodes.find((n) => n.tag === "button"),
-    status: nodes[4],
-    content: nodes[5],
+    status: nodes[3],
+    content: nodes[4],
   };
 }
 const data = {
@@ -119,6 +119,7 @@ test("description renders literal text and stale response cannot replace a new i
   assert.equal(ui.content.children[0].textContent, "<img onerror=bad()>");
   assert.equal(ui.content.children[1].children[0].textContent, "1. <script>");
   assert.equal(ui.content.children[1].children.length, 1);
+  assert.equal(ui.status.textContent, "");
   assert.equal(ui.button.hidden, true);
 });
 test("provider failure leaves retry available", async () => {

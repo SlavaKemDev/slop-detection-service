@@ -7,10 +7,6 @@
   panel.setAttribute("aria-label", "Содержимое выделенных областей");
   const heading = document.createElement("h3");
   heading.textContent = "Что изменили";
-  const hint = document.createElement("p");
-  hint.className = "visual-description-hint";
-  hint.textContent =
-    "Фото и маска будут отправлены DeepSeek. До 4 крупнейших областей.";
   const button = document.createElement("button");
   button.type = "button";
   button.className = "secondary-button";
@@ -18,7 +14,7 @@
   const status = document.createElement("p");
   status.setAttribute("role", "status");
   const content = document.createElement("div");
-  panel.append(heading, hint, button, status, content);
+  panel.append(heading, button, status, content);
   document.getElementById("explanation-panel").after(panel);
   let enabled = false,
     current = null,
@@ -35,7 +31,6 @@
     status.textContent = "";
     button.disabled = false;
     button.hidden = false;
-    hint.hidden = false;
     button.textContent = "Описать области";
   }
   function setResult(data, file) {
@@ -87,8 +82,7 @@
         row.append(label);
         content.append(row);
       }
-      status.textContent = "Описание DeepSeek";
-      hint.hidden = true;
+      status.textContent = "";
       button.hidden = true;
     } catch (error) {
       if (requestToken !== token) return;

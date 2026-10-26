@@ -698,6 +698,8 @@ details[open] > summary {
 }
 .region-copy {
   display: grid;
+  flex: 1;
+  min-width: 0;
   gap: 2px;
 }
 .region-location {
@@ -784,9 +786,12 @@ details[open] > summary {
 }
 .export-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   margin-top: 16px;
+}
+.export-actions #download-report {
+  grid-column: 1 / -1;
 }
 .analyzing-state {
   position: absolute;
@@ -878,12 +883,6 @@ details[open] > summary {
   font-size: 12px;
   color: var(--muted);
 }
-footer {
-  text-align: center;
-  font-size: 12px;
-  color: var(--muted);
-  margin-top: 36px;
-}
 .error-message:empty {
   display: none;
 }
@@ -930,9 +929,6 @@ footer {
   }
   .result-panel h2 {
     font-size: 22px;
-  }
-  .export-actions {
-    grid-template-columns: 1fr 1fr;
   }
   .intro {
     margin-top: 34px;
@@ -1005,9 +1001,6 @@ footer {
   .upload-area strong {
     font-size: 17px;
   }
-  .export-actions {
-    grid-template-columns: 1fr;
-  }
   .image-stage {
     height: 380px;
     max-height: 65vh;
@@ -1025,9 +1018,6 @@ footer {
   }
   .app:has(.workspace.has-image) .header {
     height: 64px;
-  }
-  .app:has(.workspace.has-image) footer {
-    display: none;
   }
   .workspace.has-image {
     margin-top: 16px;

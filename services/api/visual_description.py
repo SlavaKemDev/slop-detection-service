@@ -8,8 +8,10 @@ import os
 import warnings
 from collections import OrderedDict
 
-import httpx
+import httpx2
 from fastapi import APIRouter, Form, HTTPException, UploadFile
+from openai import (APIConnectionError, APIResponseValidationError, APIStatusError,
+                    APITimeoutError, AsyncOpenAI, DefaultAsyncHttpx2Client)
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
@@ -40,7 +42,7 @@ index совпадает с переданным индексом. certainty —
 
 
 def configured():
-    return bool(os.environ.get("DEEPSEEK_API_KEY"))
+    return bool(os.environ.get("OPENAI_API_KEY"))
 
 
 def decode(data, *, mask=False):
@@ -133,7 +135,8 @@ class Describer:
     async def describe(self, original, mask, regions):
         if not configured():
             raise HTTPException(503, "Описание через DeepSeek не подключено.")
-        model = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
+        model = os.environ.get("OPENAI_MODEL", "deepseek-flash")
+        base_url = os.environ.get("OPENAI_BASE_URL", "https://api.deepseek.com").rstrip("/")
         digest = hashlib.sha256(original + mask + json.dumps(regions, sort_keys=True).encode()
                                 + (PROMPT_VERSION + model).encode()).hexdigest()
         async with self.lock:
@@ -146,27 +149,30 @@ class Describer:
                 raise HTTPException(429, "Лимит описаний исчерпан. Результат детектора остаётся доступен.")
             self.calls += 1
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10), trust_env=False) as client:
-                    response = await client.post("https://api.deepseek.com/chat/completions", headers={
-                        "Authorization": "Bearer " + os.environ["DEEPSEEK_API_KEY"]}, json={
-                        "model": model, "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}],
-                        "thinking": {"type": "disabled"}, "response_format": {"type": "json_object"},
-                        "max_tokens": 1600, "temperature": .1})
-                if response.status_code != 200:
-                    raise HTTPException(502, f"DeepSeek не выполнил запрос (HTTP {response.status_code}).")
-                body = response.json()
-                choice = body["choices"][0]
-                if choice.get("finish_reason") != "stop":
+                async with AsyncOpenAI(
+                    api_key=os.environ["OPENAI_API_KEY"], base_url=base_url,
+                    max_retries=0, timeout=httpx2.Timeout(60, connect=10),
+                    http_client=DefaultAsyncHttpx2Client(trust_env=False, follow_redirects=False),
+                ) as client:
+                    completion = await client.chat.completions.create(
+                        model=model, messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}],
+                        extra_body={"thinking": {"type": "disabled"}}, response_format={"type": "json_object"},
+                        max_tokens=1600, temperature=.1)
+                choice = completion.choices[0]
+                if choice.finish_reason != "stop":
                     raise ValueError("incomplete response")
-                result = clean_response(json.loads(choice["message"]["content"]), indices)
-            except httpx.TimeoutException:
+                result = clean_response(json.loads(choice.message.content), indices)
+                usage = completion.usage.model_dump(exclude_none=True) if completion.usage is not None else {}
+            except APITimeoutError:
                 raise HTTPException(504, "DeepSeek не ответил вовремя. Попробуйте позже.") from None
-            except httpx.RequestError:
+            except APIConnectionError:
                 raise HTTPException(502, "Не удалось подключиться к DeepSeek.") from None
-            except (ValueError, KeyError, IndexError, TypeError):
+            except APIStatusError as error:
+                raise HTTPException(502, f"DeepSeek не выполнил запрос (HTTP {error.status_code}).") from None
+            except (APIResponseValidationError, ValueError, KeyError, IndexError, TypeError, AttributeError):
                 raise HTTPException(502, "DeepSeek вернул неполное описание.") from None
             result.update(provider="DeepSeek", model=model, prompt_version=PROMPT_VERSION,
-                          usage=body.get("usage", {}), cached=False)
+                          usage=usage, cached=False)
             self.cache[digest] = result
             if len(self.cache) > 32:
                 self.cache.popitem(last=False)
