@@ -1,6 +1,7 @@
 """Telegram entry point; all image analysis stays in the existing API service."""
 
 import asyncio
+import base64
 import io
 import logging
 import math
@@ -8,10 +9,13 @@ import os
 import re
 
 import httpx
-from aiogram import Bot, Dispatcher, Router
+from aiogram import Bot, Dispatcher, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
-from aiogram.types import BotCommand, InlineQueryResultArticle, InputRichMessage, InputTextMessageContent, Message
+from aiogram.types import (
+    BotCommand, BufferedInputFile, InlineQueryResultArticle, InputMediaPhoto,
+    InputRichMessage, InputRichMessageMedia, InputTextMessageContent, Message,
+)
 from aiohttp import ClientError
 
 from services.common.limits import MAX_UPLOAD
@@ -24,7 +28,11 @@ SOURCE_NAMES = {
     "flux1filldev": "Правка с помощью ИИ",
     "non-ai": "Без ИИ-изменений",
 }
-USAGE = "Ответьте на фотографию или файл JPEG, PNG, WebP командой /check или упоминанием бота."
+PRIVATE_USAGE = "В ЛС просто пришлите фото или файл JPEG, PNG, WebP без команды."
+CHAT_USAGE = "В чатах ответьте на фото или файл командой /check@NonSlopBot."
+MENTION_USAGE = ("В любом чате можно отправить фото с @NonSlopBot в начале подписи "
+                 "или ответить на фото сообщением, начинающимся с @NonSlopBot.")
+USAGE = f"{PRIVATE_USAGE}\n\n{CHAT_USAGE}\n\n{MENTION_USAGE}"
 log = logging.getLogger(__name__)
 router = Router()
 
@@ -41,7 +49,7 @@ class UploadBuffer(io.BytesIO):
 
 
 async def download_image(message: Message, bot: Bot) -> bytes:
-    source = message.reply_to_message
+    source = message if message.photo or message.document else message.reply_to_message
     if source is None:
         raise CheckError(USAGE)
     image = source.photo[-1] if source.photo else source.document
@@ -98,11 +106,12 @@ def format_result(result: dict) -> str:
             or not math.isfinite(area) or not 0 <= area <= 1):
         raise ValueError("Invalid analysis result")
     manipulated = area >= 0.01
-    verdict = "ИИ-генерация" if manipulated else "Настоящее изображение"
+    verdict = "Вероятная ИИ-генерация" if manipulated else "Вероятно, настоящее изображение"
     percent = "< 0.1" if 0 < area < 0.001 else f"{area * 100:.1f}"
     if not manipulated and percent == "1.0":
         percent = "< 1"
-    lines = [f"# {verdict}", f"**Область возможных изменений:** {percent} %"]
+    lines = [f"# {verdict}", f"**Область возможных изменений:** {percent} %",
+             "<footer>Результат - прогноз модели. Площадь маски не означает вероятность генерации.</footer>"]
     source = result.get("edit_source") or {}
     label = source.get("label")
     probabilities = source.get("probabilities")
@@ -112,7 +121,6 @@ def format_result(result: dict) -> str:
                 for value in values) or not math.isclose(sum(values), 1, abs_tol=0.00001)):
             raise ValueError("Invalid class probabilities")
     if not manipulated:
-        lines.append("Область возможных изменений меньше 1 %. Изображение считается настоящим.")
         return "\n\n".join(lines)
     if source.get("empty_view") or label not in SOURCE_NAMES:
         lines.append("Тип обработки определить не удалось. Оценки типов обработки недоступны.")
@@ -129,9 +137,9 @@ def format_result(result: dict) -> str:
             if name == label:
                 title, score = f"**{title}**", f"**{score}**"
             rows.append(f"| {title} | {score} |")
-        lines.extend(["## Типы обработки", "\n".join(rows),
+        lines.extend(["<details><summary>Оценки вариантов</summary>", "\n".join(rows),
                       "<footer>Проценты в таблице - оценки модели по типам обработки, "
-                      "а не доля измененных пикселей.</footer>"])
+                      "а не доля измененных пикселей.</footer>", "</details>"])
     else:
         lines.append("Оценки типов обработки недоступны.")
     return "\n\n".join(lines)
@@ -150,7 +158,27 @@ async def send_reply(message: Message, bot: Bot, text: str) -> dict:
     return {"chat_id": sent.chat.id, "message_id": sent.message_id}
 
 
-@router.guest_message()
+@router.message(Command("start"))
+async def start(message: Message):
+    instructions = PRIVATE_USAGE if message.chat.type == "private" else CHAT_USAGE
+    await message.answer(
+        "Ищу возможные ИИ-изменения на фотографиях и показываю подозрительные области.\n\n"
+        f"{instructions}\n\n{MENTION_USAGE}\n\n"
+        "Чтобы сохранить качество, отправляйте изображение как файл.")
+
+
+async def leading_mention(message: Message, bot: Bot) -> bool:
+    text = message.text or message.caption or ""
+    if not text.startswith("@"):
+        return False
+    username = (await bot.me()).username
+    return bool(username and text.split(maxsplit=1)[0].casefold() == f"@{username}".casefold())
+
+
+@router.guest_message(leading_mention)
+@router.guest_message(Command("check"))
+@router.message(leading_mention)
+@router.message(F.chat.type == "private", F.photo | F.document)
 @router.message(Command("check"))
 async def check(message: Message, bot: Bot, api: httpx.AsyncClient):
     if message.sender_chat:
@@ -165,7 +193,19 @@ async def check(message: Message, bot: Bot, api: httpx.AsyncClient):
     report = None
     try:
         data = await download_image(message, bot)
-        report = InputRichMessage(markdown=format_result(await analyze(api, data, caller)))
+        result = await analyze(api, data, caller)
+        markdown = format_result(result)
+        media = None
+        if not message.guest_query_id:
+            preview = base64.b64decode(result["preview_base64"], validate=True)
+            if not preview or len(preview) > 10_000_000:
+                raise ValueError("Invalid preview size")
+            title, details = markdown.split("\n\n", 1)
+            markdown = f"{title}\n\n![Маска изменений и ROI](tg://photo?id=preview)\n\n{details}"
+            media = [InputRichMessageMedia(
+                id="preview", media=InputMediaPhoto(
+                    media=BufferedInputFile(preview, filename="preview.png")))]
+        report = InputRichMessage(markdown=markdown, media=media)
     except CheckError as error:
         text = str(error)
     except (TimeoutError, httpx.TimeoutException):
@@ -191,10 +231,13 @@ async def main():
         base_url=os.environ.get("API_URL", "http://127.0.0.1:8000"),
         timeout=httpx.Timeout(30, connect=3), trust_env=False,
     ) as api:
-        me = await bot.get_me()
+        me = await bot.me()
         if not me.supports_guest_queries:
             log.warning("Enable Guest Mode in BotFather to check images outside bot chats.")
-        await bot.set_my_commands([BotCommand(command="check", description="Проверить картинку из reply на слоп")])
+        await bot.set_my_commands([
+            BotCommand(command="start", description="Что умеет бот и как им пользоваться"),
+            BotCommand(command="check", description="Проверить изображение"),
+        ])
         dispatcher = Dispatcher()
         dispatcher.include_router(router)
         await dispatcher.start_polling(

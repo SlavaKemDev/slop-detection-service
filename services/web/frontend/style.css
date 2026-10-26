@@ -582,12 +582,6 @@ details[open] > summary {
   gap: 8px;
   margin-top: 16px;
 }
-.disclaimer {
-  font-size: 11px;
-  color: var(--muted);
-  line-height: 1.45;
-  margin: 12px 0 0;
-}
 .analyzing-state {
   position: absolute;
   inset: 0;

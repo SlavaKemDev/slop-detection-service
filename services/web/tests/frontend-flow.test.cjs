@@ -409,7 +409,7 @@ test("non-ai leaves the AI verdict and only makes the source uncertain", () => {
   });
   assert.equal(s.positive, true);
   assert.equal(s.disagreement, true);
-  assert.equal(s.title, "ИИ-генерация");
+  assert.equal(s.title, "Вероятная ИИ-генерация");
   assert.equal(s.attribution, "Нет уверенности в источнике генерации");
   assert.match(s.note, /источник генерации/);
   assert.doesNotMatch(s.note, /не подтверждено|сегментатор|классификатор|ROI/i);
@@ -419,7 +419,7 @@ test("empty classifier view is unavailable, not authentic", () => {
     area_fraction: 0.1,
     edit_source: { label: "non-ai", empty_view: true },
   });
-  assert.equal(s.title, "ИИ-генерация");
+  assert.equal(s.title, "Вероятная ИИ-генерация");
   assert.equal(s.attribution, "Источник генерации недоступен");
   assert.match(s.note, /Не удалось получить оценку источника генерации/);
   assert.equal(s.probabilities, null);
@@ -439,12 +439,10 @@ test("area below one percent is authentic and has no source attribution", () => 
         manipulated: true,
         edit_source: source,
       });
-      assert.equal(s.title, "Настоящее изображение");
+      assert.equal(s.title, "Вероятно, настоящее изображение");
       assert.equal(s.positive, false);
       assert.equal(s.attribution, "Источник генерации не определяется");
       assert.equal(s.note, "");
-      assert.match(s.description, /от 1%/);
-      assert.doesNotMatch(s.description, /не подтверждает/);
       assert.equal(s.probabilities, null);
       assert.equal(s.disagreement, false);
     }
@@ -462,14 +460,14 @@ test("AI sources use the model prediction from exactly one percent", () => {
         edit_source: { label, probabilities },
       });
       assert.equal(s.positive, true);
-      assert.equal(s.title, "ИИ-генерация");
+      assert.equal(s.title, "Вероятная ИИ-генерация");
       assert.equal(s.attribution, N.labels[label]);
       assert.equal(s.probabilities, probabilities);
     }
 });
 test("missing classifier does not change an AI verdict", () => {
   const s = N.summary({ area_fraction: 0.01 });
-  assert.equal(s.title, "ИИ-генерация");
+  assert.equal(s.title, "Вероятная ИИ-генерация");
   assert.equal(s.attribution, "Источник генерации недоступен");
   assert.equal(s.probabilities, null);
 });
@@ -495,7 +493,7 @@ test("rendered verdict uses unrounded one percent threshold and preserves raw ma
     const positive = area_fraction >= 0.01;
     assert.equal(
       ui.get("result-title").textContent,
-      positive ? "ИИ-генерация" : "Настоящее изображение",
+      positive ? "Вероятная ИИ-генерация" : "Вероятно, настоящее изображение",
     );
     assert.equal(ui.get("verdict-badge").textContent, "Результат проверки");
     assert.equal(
@@ -526,6 +524,7 @@ test("ordinary findings avoid redundant explanations and keep probability detail
   });
   await tick();
   assert.equal(ui.get("result-description"), undefined);
+  assert.doesNotMatch(html, /class="disclaimer"/);
   assert.equal(ui.get("attribution-note").hidden, true);
   assert.equal(ui.get("edit-source").textContent, "Редактирование в Photoshop");
   assert.equal(ui.get("probability-details").hidden, false);
@@ -685,29 +684,34 @@ test("PDF shares threshold verdict and source attribution, embeds images and loc
     [
       0.009999,
       { label: "ps" },
-      "Настоящее изображение",
+      "Вероятно, настоящее изображение",
       "Источник генерации не определяется",
     ],
-    [0.01, { label: "ps" }, "ИИ-генерация", "Редактирование в Photoshop"],
+    [
+      0.01,
+      { label: "ps" },
+      "Вероятная ИИ-генерация",
+      "Редактирование в Photoshop",
+    ],
     [
       0.010001,
       { label: "flux1dev" },
-      "ИИ-генерация",
+      "Вероятная ИИ-генерация",
       "Генеративное редактирование",
     ],
     [
       0.01,
       { label: "non-ai" },
-      "ИИ-генерация",
+      "Вероятная ИИ-генерация",
       "Нет уверенности в источнике генерации",
     ],
     [
       0.01,
       { label: "non-ai", empty_view: true },
-      "ИИ-генерация",
+      "Вероятная ИИ-генерация",
       "Источник генерации недоступен",
     ],
-    [0.01, null, "ИИ-генерация", "Источник генерации недоступен"],
+    [0.01, null, "Вероятная ИИ-генерация", "Источник генерации недоступен"],
   ]) {
     calls.length = 0;
     const blob = await window.NonSlopPDF.create(
@@ -730,7 +734,10 @@ test("PDF shares threshold verdict and source attribution, embeds images and loc
     assert.ok(calls.some((c) => c[0] === "addFont" && c[1] === "DejaVuSans.ttf"));
     assert.ok(calls.some((c) => c[0] === "text" && c[1].includes(title)));
     assert.ok(calls.some((c) => c[0] === "text" && c[1].includes(attribution)));
-    assert.ok(JSON.stringify(calls).includes("от 1%"));
+    assert.ok(
+      JSON.stringify(calls).includes("Прогноз модели; порог площади изменений - 1%"),
+    );
+    assert.ok(!JSON.stringify(calls).includes("подтверждение подлинности или использования ИИ"));
     if (area_fraction < 0.01)
       assert.ok(JSON.stringify(calls).includes("Выделено: < 1 %"));
     assert.ok(JSON.stringify(calls).includes("abc"));

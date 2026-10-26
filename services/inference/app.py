@@ -18,7 +18,7 @@ from typing import Annotated
 import cv2
 import numpy as np
 from fastapi import FastAPI, Header, HTTPException, UploadFile
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
 from services.common.http import MAX_UPLOAD, UploadLimit
@@ -55,6 +55,50 @@ def png_base64(image: Image.Image) -> str:
     with io.BytesIO() as stream:
         image.save(stream, format="PNG")
         return base64.b64encode(stream.getvalue()).decode("ascii")
+
+
+def result_preview(image: Image.Image, mask: np.ndarray, roi) -> Image.Image:
+    """Match the viewer defaults at a bounded size suitable for Telegram photos."""
+    scale = min(1, 1600 / max(image.size))
+    width, height = (max(1, round(side * scale)) for side in image.size)
+    pixels = np.array(image.resize((width, height), Image.Resampling.LANCZOS))
+    selected = cv2.resize(mask, (width, height), interpolation=cv2.INTER_AREA) != 0
+    pixels[selected] = np.round(pixels[selected] * 0.6 + np.array([230, 0, 169]) * 0.4).astype(np.uint8)
+    selection = selected.astype(np.uint8)
+    inner = cv2.erode(selection, cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3)),
+                      borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    edge = selection - inner
+    pixels[cv2.dilate(edge, np.ones((3, 3), np.uint8)) != 0] = [20, 20, 20]
+    pixels[edge != 0] = [230, 0, 169]
+    preview = Image.fromarray(pixels)
+    if roi is not None:
+        x, y, box_width, box_height = roi
+        left, top = x * width / image.width, y * height / image.height
+        right, bottom = (x + box_width) * width / image.width, (y + box_height) * height / image.height
+        points = [(left, top), (right, top), (right, bottom), (left, bottom), (left, top)]
+        draw = ImageDraw.Draw(preview)
+        traveled = 0
+        for (x1, y1), (x2, y2) in zip(points, points[1:]):
+            length = abs(x2 - x1) + abs(y2 - y1)
+            if not length:
+                continue
+            offset = -(traveled % 12)
+            while offset < length:
+                start, end = max(0, offset), min(length, offset + 7)
+                if end > start:
+                    segment = [(x1 + (x2 - x1) * distance / length,
+                                y1 + (y2 - y1) * distance / length) for distance in (start, end)]
+                    draw.line(segment, fill="#332a14", width=3)
+                    draw.line(segment, fill="#ffcf40", width=1)
+                offset += 12
+            traveled += length
+    # Telegram photos allow an aspect ratio of at most 20:1.
+    minimum_side = (max(width, height) + 19) // 20
+    if min(width, height) < minimum_side:
+        padded = Image.new("RGB", (max(width, minimum_side), max(height, minimum_side)), "white")
+        padded.paste(preview, ((padded.width - width) // 2, (padded.height - height) // 2))
+        return padded
+    return preview
 
 
 def mask_regions(selected: np.ndarray) -> dict:
@@ -100,6 +144,7 @@ def prediction_result(image, prediction, detector) -> dict:
         "roi": dict(zip(("x", "y", "width", "height"), prediction.roi)) if prediction.roi is not None else None,
         "mask_base64": png_base64(Image.fromarray(mask)),
         "overlay_base64": png_base64(Image.fromarray(overlay)),
+        "preview_base64": png_base64(result_preview(image, mask, prediction.roi)),
         "original_base64": None,
     }
 

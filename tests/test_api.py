@@ -100,7 +100,9 @@ def test_worker_returns_binary_native_mask_and_overlay(worker_client):
     assert response.headers["cache-control"] == "no-store"
     mask = Image.open(io.BytesIO(base64.b64decode(body["mask_base64"])))
     overlay = Image.open(io.BytesIO(base64.b64decode(body["overlay_base64"])))
+    preview = Image.open(io.BytesIO(base64.b64decode(body["preview_base64"])))
     assert mask.mode == "L" and mask.size == overlay.size == (40, 24)
+    assert preview.mode == "RGB" and preview.size == (40, 24)
     assert set(np.unique(mask)) == {0, 255}
     np.testing.assert_array_equal(np.asarray(overlay)[0, 0], [171, 205, 238])
 
@@ -172,6 +174,65 @@ def test_roi_metadata_uses_image_coordinates_without_changing_pngs():
     decoded_mask = Image.open(io.BytesIO(base64.b64decode(with_roi["mask_base64"])))
     np.testing.assert_array_equal(np.asarray(decoded_mask), mask)
     assert decoded_mask.mode == "L" and decoded_mask.size == image.size
+    assert with_roi["preview_base64"] != without_roi["preview_base64"]
+
+
+def test_preview_matches_viewer_fill_outline_and_dashed_roi_without_changing_inputs():
+    image = Image.new("RGB", (100, 80), "white")
+    mask = np.zeros((80, 100), dtype=np.uint8)
+    mask[20:40, 20:40] = 255
+    original_mask = mask.copy()
+
+    preview = worker.result_preview(image, mask, (50, 10, 40, 50))
+
+    assert preview.getpixel((5, 5)) == (255, 255, 255)
+    np.testing.assert_allclose(preview.getpixel((30, 30)), [245, 153, 221], atol=1)
+    assert preview.getpixel((20, 30)) == (230, 0, 169)
+    assert preview.getpixel((19, 30)) == (20, 20, 20)
+    assert preview.getpixel((18, 30)) == (255, 255, 255)
+    assert preview.getpixel((52, 10)) == (255, 207, 64)
+    assert preview.getpixel((52, 9)) == (51, 42, 20)
+    assert preview.getpixel((59, 10)) == (255, 255, 255)
+    assert image.getpixel((30, 30)) == (255, 255, 255)
+    np.testing.assert_array_equal(mask, original_mask)
+    assert worker.result_preview(image, mask, None).getpixel((52, 10)) == (255, 255, 255)
+
+
+def test_preview_downscales_image_mask_and_roi_together():
+    image = Image.new("RGB", (3200, 320), "white")
+    mask = np.zeros((320, 3200), dtype=np.uint8)
+    mask[80:240, 800:1600] = 255
+
+    preview = worker.result_preview(image, mask, (1800, 64, 800, 128))
+
+    assert preview.size == (1600, 160)
+    np.testing.assert_allclose(preview.getpixel((600, 80)), [245, 153, 221], atol=1)
+    assert preview.getpixel((400, 80)) == (230, 0, 169)
+    assert preview.getpixel((399, 80)) == (20, 20, 20)
+    assert preview.getpixel((902, 32)) == (255, 207, 64)
+    assert preview.getpixel((909, 32)) == (255, 255, 255)
+
+
+@pytest.mark.parametrize("size", [(3200, 16), (16, 3200)])
+def test_preview_pads_extreme_aspect_ratios_for_telegram(size):
+    image = Image.new("RGB", size, "#abcdee")
+    mask = np.zeros((image.height, image.width), dtype=np.uint8)
+
+    preview = worker.result_preview(image, mask, None)
+
+    assert max(preview.size) == 1600
+    assert min(preview.size) == 80
+    assert preview.getpixel((0, 0)) == (255, 255, 255)
+    assert preview.getpixel((preview.width // 2, preview.height // 2)) == (171, 205, 238)
+
+
+def test_preview_png_fits_telegram_photo_size_limit_for_noisy_image():
+    pixels = np.random.default_rng(123).integers(0, 256, size=(1601, 1601, 3), dtype=np.uint8)
+    preview = worker.result_preview(Image.fromarray(pixels), np.zeros((1601, 1601), np.uint8), None)
+    encoded = worker.png_base64(preview)
+
+    assert preview.mode == "RGB" and preview.size == (1600, 1600)
+    assert len(base64.b64decode(encoded)) < 10_000_000
 
 
 @pytest.mark.parametrize("payload,status", [(b"not an image", 422), (b"", 422),
@@ -283,7 +344,9 @@ def test_exif_orientation_matches_mask_and_overlay(worker_client, orientation, s
     assert (result["width"], result["height"]) == size
     mask = Image.open(io.BytesIO(base64.b64decode(result["mask_base64"])))
     overlay = Image.open(io.BytesIO(base64.b64decode(result["overlay_base64"])))
+    preview = Image.open(io.BytesIO(base64.b64decode(result["preview_base64"])))
     assert mask.size == overlay.size == size
+    assert preview.size == size and preview.getpixel((0, 0)) == top_left
     assert overlay.getpixel((0, 0)) == top_left
     assert not overlay.getexif().get(274)
     assert worker.decode_image(stream.getvalue()).getexif().get(274, 1) == 1

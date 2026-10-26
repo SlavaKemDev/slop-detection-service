@@ -1,4 +1,7 @@
 import asyncio
+import base64
+import json
+import re
 
 import aiohttp
 import httpx
@@ -15,9 +18,17 @@ PHOTO = {"photo": [
     {"file_id": "small", "file_unique_id": "small", "width": 80, "height": 60},
     {"file_id": "large", "file_unique_id": "large", "width": 800, "height": 600},
 ]}
+DOCUMENT = {"document": {"file_id": "document", "file_unique_id": "doc",
+                         "file_name": "image.bin", "mime_type": "application/octet-stream"}}
+PREVIEW_BASE64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC"
+)
+PREVIEW_PNG = base64.b64decode(PREVIEW_BASE64)
+PREVIEW_MARKDOWN = "![Маска изменений и ROI](tg://photo?id=preview)"
 RESULT = {
     "manipulated": True,
     "area_fraction": 0.125,
+    "preview_base64": PREVIEW_BASE64,
     "edit_source": {"label": "flux1filldev", "probabilities": {
         "ps": 0.1, "flux1dev": 0.2, "flux1filldev": 0.6, "non-ai": 0.1}},
 }
@@ -26,7 +37,7 @@ JOB_ID = "a" * 32
 
 class TelegramSession(BaseSession):
     def __init__(self, *, file_size=None, chunks=(b"image-bytes",), stream_error=None,
-                 file_error=False, edit_error=False):
+                 file_error=False, edit_error=False, username="NonSlopBot"):
         super().__init__()
         self.calls = []
         self.downloads = []
@@ -35,6 +46,7 @@ class TelegramSession(BaseSession):
         self.stream_error = stream_error
         self.file_error = file_error
         self.edit_error = edit_error
+        self.username = username
 
     async def close(self):
         pass
@@ -42,7 +54,7 @@ class TelegramSession(BaseSession):
     async def make_request(self, bot, method, timeout=None):
         self.calls.append(method)
         if method.__api_method__ == "getMe":
-            return User(id=123, is_bot=True, first_name="NonSlop", username="NonSlopBot")
+            return User(id=123, is_bot=True, first_name="NonSlop", username=self.username)
         if method.__api_method__ == "getFile":
             if self.file_error:
                 raise TelegramBadRequest(method, "File is too big")
@@ -67,15 +79,23 @@ class TelegramSession(BaseSession):
 
 
 def make_update(*, guest=False, text="/check", source=PHOTO, user_id=456,
-                sender_chat=None, chat_id=-10001):
-    message = {"message_id": 12, "date": 0, "chat": {"id": chat_id, "type": "supergroup"},
-               "text": text}
+                sender_chat=None, chat_id=-10001, attachment=None, chat_type="supergroup"):
+    message = {"message_id": 12, "date": 0, "chat": {"id": chat_id, "type": chat_type}}
+    if text:
+        message["caption" if attachment else "text"] = text
+    if attachment:
+        message.update(attachment)
     if user_id is not None:
         message["from"] = {"id": user_id, "is_bot": False, "first_name": "User"}
     if sender_chat is not None:
         message["sender_chat"] = {"id": sender_chat, "type": "channel", "title": "Channel"}
     if text.startswith("/"):
-        message["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
+        message["caption_entities" if attachment else "entities"] = [
+            {"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
+    elif "@" in text:
+        message["caption_entities" if attachment else "entities"] = [
+            {"type": "mention", "offset": match.start(), "length": len(match.group())}
+            for match in re.finditer(r"@[A-Za-z0-9_]+", text)]
     if source is not None:
         message["reply_to_message"] = {"message_id": 11, "date": 0, "chat": message["chat"], **source}
     if guest:
@@ -123,8 +143,14 @@ def methods(session, name):
 
 
 @pytest.mark.parametrize("guest,text,chat_id", [(True, "@NonSlopBot проверь", -10001),
+                                               (True, "@nonslopbot\tпроверь", -10002),
+                                               (True, "/check", -10003),
+                                               (True, "/check@NonSlopBot", -10004),
                                                (False, "/check", -20002),
-                                               (False, "/check@NonSlopBot", -30003)])
+                                               (False, "/check@NonSlopBot", -30003),
+                                               (False, "@NonSlopBot проверь", -60006),
+                                               (False, "@nonslopbot\tпроверь", -70007),
+                                               (False, "@NonSlopBot", -80008)])
 def test_reply_photo_is_analyzed_and_response_edited(dispatch, guest, text, chat_id):
     session, requests = dispatch(make_update(guest=guest, text=text, chat_id=chat_id))
 
@@ -138,8 +164,11 @@ def test_reply_photo_is_analyzed_and_response_edited(dispatch, guest, text, chat
     edits = methods(session, "editMessageText")
     assert len(edits) == 1
     assert edits[0].text is None
-    assert edits[0].rich_message.markdown == bot_app.format_result(RESULT)
+    report = edits[0].rich_message
+    assert report.markdown.replace(f"\n\n{PREVIEW_MARKDOWN}", "", 1) == bot_app.format_result(RESULT)
     if guest:
+        assert report.markdown == bot_app.format_result(RESULT)
+        assert report.media is None
         answers = methods(session, "answerGuestQuery")
         assert len(answers) == 1 and answers[0].guest_query_id == "guest-query"
         assert answers[0].result.input_message_content.message_text == "Проверяю изображение..."
@@ -147,6 +176,11 @@ def test_reply_photo_is_analyzed_and_response_edited(dispatch, guest, text, chat
         assert edits[0].inline_message_id == "guest-result"
         assert edits[0].chat_id is None and edits[0].message_id is None
     else:
+        assert report.markdown.split("\n\n")[1] == PREVIEW_MARKDOWN
+        assert len(report.media) == 1 and report.media[0].id == "preview"
+        assert report.media[0].media.type == "photo"
+        assert report.media[0].media.media.filename == "preview.png"
+        assert report.media[0].media.media.data == PREVIEW_PNG
         sent = methods(session, "sendMessage")
         assert len(sent) == 1 and sent[0].chat_id == chat_id
         assert sent[0].text == "Проверяю изображение..."
@@ -156,20 +190,227 @@ def test_reply_photo_is_analyzed_and_response_edited(dispatch, guest, text, chat
         assert edits[0].inline_message_id is None
 
 
-@pytest.mark.parametrize("text", ["/check@OtherBot", "/start", "check", "@NonSlopBot проверь"])
-def test_unrelated_messages_are_ignored(dispatch, text):
-    session, requests = dispatch(make_update(text=text))
+def test_preview_is_uploaded_as_multipart_media_in_the_same_report(dispatch):
+    session, _ = dispatch(make_update())
+    edit = methods(session, "editMessageText")[0]
+    bot = Bot(token="123:offline-test-token", session=session)
+    files = {}
+
+    report = json.loads(session.prepare_value(edit.rich_message, bot=bot, files=files))
+
+    assert PREVIEW_MARKDOWN in report["markdown"]
+    assert len(report["media"]) == 1 and report["media"][0]["id"] == "preview"
+    media = report["media"][0]["media"]
+    assert media["type"] == "photo" and media["media"].startswith("attach://")
+    assert len(files) == 1
+    upload = files[media["media"].removeprefix("attach://")]
+    assert upload.filename == "preview.png" and upload.data == PREVIEW_PNG
+    assert [call.__api_method__ for call in session.calls if call.__api_method__ != "getMe"] == [
+        "sendMessage", "getFile", "editMessageText"]
+
+
+@pytest.mark.parametrize("case", ["missing", "invalid", "empty", "null", "oversized"])
+def test_invalid_preview_replaces_progress_with_safe_error(dispatch, case):
+    result = {**RESULT}
+    if case == "missing":
+        del result["preview_base64"]
+    elif case == "oversized":
+        result["preview_base64"] = base64.b64encode(b"x" * 10_000_001).decode()
+    else:
+        result["preview_base64"] = {"invalid": "private file URL", "empty": "", "null": None}[case]
+
+    def respond(request):
+        if request.method == "POST":
+            return httpx.Response(202, json={"job_id": JOB_ID})
+        return httpx.Response(200, json={"status": "done", "result": result})
+
+    session, _ = dispatch(make_update(), respond=respond)
+    edits = methods(session, "editMessageText")
+
+    assert len(edits) == 1 and "некорректный результат" in edits[0].text
+    assert edits[0].rich_message is None
+    assert "private" not in edits[0].text
+
+
+def test_guest_report_does_not_require_a_preview(dispatch):
+    result = {key: value for key, value in RESULT.items() if key != "preview_base64"}
+
+    def respond(request):
+        if request.method == "POST":
+            return httpx.Response(202, json={"job_id": JOB_ID})
+        return httpx.Response(200, json={"status": "done", "result": result})
+
+    session, _ = dispatch(make_update(guest=True), respond=respond)
+    edits = methods(session, "editMessageText")
+
+    assert len(edits) == 1 and edits[0].text is None
+    assert edits[0].rich_message.markdown == bot_app.format_result(result)
+    assert edits[0].rich_message.media is None
+    assert not methods(session, "sendMessage")
+
+
+@pytest.mark.parametrize("attachment", [None, PHOTO])
+def test_guest_reply_to_previous_report_without_explicit_call_is_ignored(dispatch, attachment):
+    previous_report = {
+        "from": {"id": 123, "is_bot": True, "first_name": "NonSlop", "username": "NonSlopBot"},
+        "text": "Вероятно, настоящее изображение",
+    }
+
+    session, requests = dispatch(make_update(guest=True, text="всё так", source=previous_report,
+                                            attachment=attachment))
+
     assert not requests and not session.downloads
     assert not [method for method in session.calls if method.__api_method__ != "getMe"]
 
 
+@pytest.mark.parametrize("text", [
+    "/check@OtherBot", "/verify", "/verify@NonSlopBot", "/verify@OtherBot", "/start@OtherBot", "check",
+    "Проверь @NonSlopBot", "@OtherBot проверь", "@NonSlopBotFake проверь", "@NonSlopBot, проверь",
+])
+@pytest.mark.parametrize("guest", [False, True])
+def test_unrelated_messages_are_ignored(dispatch, text, guest):
+    session, requests = dispatch(make_update(text=text, guest=guest))
+    assert not requests and not session.downloads
+    assert not [method for method in session.calls if method.__api_method__ != "getMe"]
+
+
+@pytest.mark.parametrize("chat_type,attachment,file_id", [
+    ("private", PHOTO, "large"),
+    ("private", DOCUMENT, "document"),
+    ("group", PHOTO, None),
+    ("supergroup", DOCUMENT, None),
+])
+def test_bare_main_attachment_is_analyzed_only_in_private_chats(dispatch, chat_type, attachment, file_id):
+    update = make_update(text="", source=None, attachment=attachment, chat_type=chat_type,
+                         chat_id=456 if chat_type == "private" else -10001)
+    assert update.message.text is None and update.message.caption is None
+
+    session, requests = dispatch(update)
+
+    if file_id:
+        assert [method.file_id for method in methods(session, "getFile")] == [file_id]
+        assert [request.method for request in requests] == ["POST", "GET"]
+        assert methods(session, "editMessageText")[0].rich_message.media[0].media.media.data == PREVIEW_PNG
+    else:
+        assert not requests and not session.downloads
+        assert not [method for method in session.calls if method.__api_method__ != "getMe"]
+
+
+def test_private_text_reply_does_not_automatically_analyze_reply_media(dispatch):
+    session, requests = dispatch(make_update(text="Привет", chat_type="private", chat_id=456))
+
+    assert not requests and not session.downloads
+    assert not [method for method in session.calls if method.__api_method__ != "getMe"]
+
+
+def test_private_attachment_is_analyzed_even_with_foreign_command_caption(dispatch):
+    session, requests = dispatch(make_update(text="/check@OtherBot", source=None, attachment=PHOTO,
+                                            chat_type="private", chat_id=456))
+
+    assert [method.file_id for method in methods(session, "getFile")] == ["large"]
+    assert [request.method for request in requests] == ["POST", "GET"]
+
+
+@pytest.mark.parametrize("text,attachment,source,chat_type,file_id", [
+    ("@NonSlopBot проверь", PHOTO, None, "supergroup", "large"),
+    ("@NonSlopBot", DOCUMENT, None, "group", "document"),
+    ("@nonslopbot\nпроверь", None, DOCUMENT, "private", "document"),
+    ("/check@NonSlopBot", PHOTO, None, "group", "large"),
+])
+def test_check_or_leading_mention_accepts_caption_and_reply_in_any_chat(
+        dispatch, text, attachment, source, chat_type, file_id):
+    session, requests = dispatch(make_update(text=text, attachment=attachment, source=source,
+                                            chat_type=chat_type,
+                                            chat_id=456 if chat_type == "private" else -10001))
+
+    assert [method.file_id for method in methods(session, "getFile")] == [file_id]
+    assert [request.method for request in requests] == ["POST", "GET"]
+    assert methods(session, "editMessageText")[0].rich_message.media[0].media.media.data == PREVIEW_PNG
+
+
+def test_leading_mention_uses_current_bot_username(dispatch):
+    session, requests = dispatch(make_update(text="@renamedcheckerbot проверь"),
+                                 session=TelegramSession(username="RenamedCheckerBot"))
+
+    assert [method.file_id for method in methods(session, "getFile")] == ["large"]
+    assert [request.method for request in requests] == ["POST", "GET"]
+
+    old_name, requests = dispatch(make_update(text="@NonSlopBot проверь"),
+                                  session=TelegramSession(username="RenamedCheckerBot"))
+    assert not requests and not old_name.downloads
+    assert not [method for method in old_name.calls if method.__api_method__ != "getMe"]
+
+
+@pytest.mark.parametrize("chat_type,attachment", [
+    ("private", None), ("private", PHOTO), ("supergroup", None),
+])
+def test_start_explains_chat_specific_and_mention_usage_without_analyzing(dispatch, chat_type, attachment):
+    session, requests = dispatch(make_update(text="/start", chat_type=chat_type, attachment=attachment,
+                                            chat_id=456 if chat_type == "private" else -10001))
+
+    assert not requests and not session.downloads and not methods(session, "editMessageText")
+    replies = methods(session, "sendMessage")
+    assert len(replies) == 1
+    text = replies[0].text
+    assert "@NonSlopBot" in text and "подпис" in text and "ответ" in text and "любом чате" in text
+    assert "ИИ" in text
+    if chat_type == "private":
+        assert "фото" in text.lower() and "без команды" in text and "/check" not in text
+    else:
+        assert "/check" in text and "без команды" not in text
+
+
 def test_document_is_forwarded_without_trusting_its_extension(dispatch):
-    source = {"document": {"file_id": "document", "file_unique_id": "doc",
-                           "file_name": "image.bin", "mime_type": "application/octet-stream"}}
-    session, requests = dispatch(make_update(source=source))
+    session, requests = dispatch(make_update(source=DOCUMENT))
     assert [method.file_id for method in methods(session, "getFile")] == ["document"]
     assert b"image-bytes" in requests[0].content
-    assert "ИИ-генерация" in methods(session, "editMessageText")[0].rich_message.markdown
+    assert "Вероятная ИИ-генерация" in methods(session, "editMessageText")[0].rich_message.markdown
+
+
+@pytest.mark.parametrize("guest,attachment,source,file_id", [
+    (False, PHOTO, None, "large"),
+    (True, DOCUMENT, None, "document"),
+    (True, PHOTO, DOCUMENT, "large"),
+    (False, DOCUMENT, PHOTO, "document"),
+])
+def test_check_caption_uses_main_attachment_before_reply(dispatch, guest, attachment, source, file_id):
+    update = make_update(guest=guest, attachment=attachment, source=source)
+    message = update.guest_message if guest else update.message
+    assert message.text is None and message.entities is None
+    assert message.caption == "/check" and message.caption_entities[0].type == "bot_command"
+
+    session, requests = dispatch(update)
+
+    assert [method.file_id for method in methods(session, "getFile")] == [file_id]
+    assert len(session.downloads) == 1
+    assert [request.method for request in requests] == ["POST", "GET"]
+    assert b"image-bytes" in requests[0].content
+    report = methods(session, "editMessageText")[0].rich_message.markdown
+    assert report.replace(f"\n\n{PREVIEW_MARKDOWN}", "", 1) == bot_app.format_result(RESULT)
+    assert len(methods(session, "answerGuestQuery")) == int(guest)
+    assert len(methods(session, "sendMessage")) == int(not guest)
+
+
+@pytest.mark.parametrize("text", ["@nonslopbot проверь", "/check@NonSlopBot"])
+def test_explicit_guest_caption_still_analyzes_main_photo(dispatch, text):
+    session, requests = dispatch(make_update(guest=True, text=text, attachment=PHOTO, source=None))
+
+    assert [method.file_id for method in methods(session, "getFile")] == ["large"]
+    assert [request.method for request in requests] == ["POST", "GET"]
+    assert len(methods(session, "answerGuestQuery")) == 1
+    report = methods(session, "editMessageText")[0].rich_message
+    assert report.markdown == bot_app.format_result(RESULT) and report.media is None
+
+
+def test_oversized_main_attachment_does_not_fall_back_to_reply(dispatch, monkeypatch):
+    monkeypatch.setattr(bot_app, "MAX_UPLOAD", 5)
+    attachment = {"document": {**DOCUMENT["document"], "file_size": 6}}
+
+    session, requests = dispatch(make_update(attachment=attachment, source=PHOTO))
+
+    assert not requests and not session.downloads and not methods(session, "getFile")
+    assert "20 МиБ" in methods(session, "editMessageText")[0].text
+    assert methods(session, "editMessageText")[0].rich_message is None
 
 
 @pytest.mark.parametrize("guest,source", [(False, None), (True, {"text": "No image"})])
@@ -214,7 +455,7 @@ def test_pending_and_running_jobs_are_polled_until_done(dispatch):
 
     session, requests = dispatch(make_update(), respond=respond)
     assert [request.method for request in requests] == ["POST", "GET", "GET", "GET"]
-    assert "ИИ-генерация" in methods(session, "editMessageText")[0].rich_message.markdown
+    assert "Вероятная ИИ-генерация" in methods(session, "editMessageText")[0].rich_message.markdown
 
 
 @pytest.mark.parametrize("guest,user_id,sender_chat,caller", [
@@ -298,15 +539,19 @@ def test_failed_result_edit_does_not_log_exception_text(dispatch, caplog):
     assert "private download URL" not in caplog.text
 
 
-def test_result_formatting_uses_rich_table_with_sorted_and_highlighted_scores():
+def test_result_formatting_collapses_table_with_sorted_and_highlighted_scores():
     text = bot_app.format_result(RESULT)
 
-    assert text.startswith("# ИИ-генерация")
+    assert text.startswith("# Вероятная ИИ-генерация")
     assert "NonSlop" not in text
     assert "**Область возможных изменений:** 12.5 %" in text
+    assert "Результат - прогноз модели. Площадь маски не означает вероятность генерации." in text
     assert "**Вероятный тип обработки:** Правка с помощью ИИ." in text
-    assert "## Типы обработки" in text
-    table = [line for line in text.splitlines() if line.startswith("|")]
+    visible, details = text.split("<details><summary>Оценки вариантов</summary>\n\n")
+    assert "Вероятный тип обработки" in visible and "|" not in visible
+    assert text.endswith("\n\n</details>")
+    assert "<details open" not in text
+    table = [line for line in details.splitlines() if line.startswith("|")]
     assert table[0] == "| Тип обработки | Оценка модели |"
     assert table[2:] == [
         "| **Правка с помощью ИИ** | **60.0 %** |",
@@ -315,7 +560,7 @@ def test_result_formatting_uses_rich_table_with_sorted_and_highlighted_scores():
         "| Без ИИ-изменений | 10.0 % |",
     ]
     assert ("<footer>Проценты в таблице - оценки модели по типам обработки, "
-            "а не доля измененных пикселей.</footer>") in text
+            "а не доля измененных пикселей.</footer>") in details
 
 
 def test_non_ai_attribution_reports_uncertain_source_without_hiding_ai_verdict_or_scores():
@@ -323,7 +568,7 @@ def test_non_ai_attribution_reports_uncertain_source_without_hiding_ai_verdict_o
         "label": "non-ai", "probabilities": {
             "ps": 0.1, "flux1dev": 0.2, "flux1filldev": 0.1, "non-ai": 0.6}}})
 
-    assert text.startswith("# ИИ-генерация")
+    assert text.startswith("# Вероятная ИИ-генерация")
     assert "Нет уверенности в источнике генерации." in text
     assert "Наибольшую оценку модели получил класс без ИИ-изменений." in text
     assert "Вероятный тип обработки" not in text
@@ -341,7 +586,7 @@ def test_non_ai_attribution_reports_uncertain_source_without_hiding_ai_verdict_o
 def test_changes_with_unavailable_attribution_do_not_claim_the_mask_is_empty(source):
     text = bot_app.format_result({**RESULT, "edit_source": source})
 
-    assert text.startswith("# ИИ-генерация")
+    assert text.startswith("# Вероятная ИИ-генерация")
     assert "Тип обработки определить не удалось. Оценки типов обработки недоступны." in text
     assert "Вероятный тип обработки" not in text
     assert "Маска изменений пуста" not in text
@@ -363,8 +608,10 @@ def test_known_source_without_scores_explains_why_there_is_no_table(probabilitie
 def test_area_below_one_percent_does_not_show_stale_attribution_or_scores(area):
     text = bot_app.format_result({**RESULT, "area_fraction": area})
 
-    assert text.startswith("# Настоящее изображение")
-    assert "Область возможных изменений меньше 1 %. Изображение считается настоящим." in text
+    assert text.startswith("# Вероятно, настоящее изображение")
+    assert "Область возможных изменений меньше" not in text
+    assert "Модель предполагает" not in text
+    assert "считается настоящим" not in text
     assert "1.0 %" not in text
     assert "Вероятный тип обработки" not in text
     assert "Правка с помощью ИИ" not in text
@@ -377,7 +624,8 @@ def test_area_below_one_percent_does_not_show_stale_attribution_or_scores(area):
 ])
 def test_result_formatting_preserves_tiny_areas(area, expected):
     text = bot_app.format_result({"manipulated": area > 0, "area_fraction": area})
-    assert text.startswith("# ИИ-генерация" if area >= 0.01 else "# Настоящее изображение")
+    assert text.startswith("# Вероятная ИИ-генерация" if area >= 0.01 else "# Вероятно, настоящее изображение")
+    assert "Результат - прогноз модели. Площадь маски не означает вероятность генерации." in text
     assert expected in text
 
 
@@ -385,7 +633,7 @@ def test_result_formatting_preserves_tiny_areas(area, expected):
 def test_area_at_or_above_one_percent_selects_model_prediction_even_with_old_verdict(area):
     text = bot_app.format_result({**RESULT, "manipulated": False, "area_fraction": area})
 
-    assert text.startswith("# ИИ-генерация")
+    assert text.startswith("# Вероятная ИИ-генерация")
     assert "**Вероятный тип обработки:** Правка с помощью ИИ." in text
     assert "| **Правка с помощью ИИ** | **60.0 %** |" in text
 
@@ -414,8 +662,8 @@ def test_threshold_report_is_delivered_for_ordinary_and_guest_replies(dispatch, 
     session, _ = dispatch(make_update(guest=guest), respond=respond)
     report = methods(session, "editMessageText")[0].rich_message.markdown
 
-    assert report == bot_app.format_result(result)
-    assert report.startswith("# ИИ-генерация" if area >= 0.01 else "# Настоящее изображение")
+    assert report.replace(f"\n\n{PREVIEW_MARKDOWN}", "", 1) == bot_app.format_result(result)
+    assert report.startswith("# Вероятная ИИ-генерация" if area >= 0.01 else "# Вероятно, настоящее изображение")
     assert ("| Тип обработки |" in report) == (area >= 0.01)
 
 
